@@ -986,7 +986,7 @@ mod open_with_deltas_tests {
         let store = Arc::new(DocsStore::open(dir.path()).unwrap());
         let host = DocHost::new(
             store.clone(),
-            DocHostConfig { device_id: "host".into(), default_harness: HarnessId::Mock, edge: None },
+            DocHostConfig { device_id: "host".into(), default_harness: Some(HarnessId::Mock), edge: None },
         );
         let handle = host.open_local("lost").unwrap();
         let persistence = handle.persistence.clone().expect("chat2 persister");

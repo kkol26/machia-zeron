@@ -162,7 +162,7 @@ fn host(store: Arc<DocsStore>, relay: &Relay) -> DocHost {
         store,
         DocHostConfig {
             device_id: "host".into(),
-            default_harness: HarnessId::Mock,
+            default_harness: Some(HarnessId::Mock),
             edge: Some(EdgeConfig::with_static_token(&relay.url, "test")),
         },
     )
@@ -435,7 +435,7 @@ async fn rejoin_after_idle_retirement_resumes_from_its_cursor() {
         store.clone(),
         DocHostConfig {
             device_id: "host".into(),
-            default_harness: HarnessId::Mock,
+            default_harness: Some(HarnessId::Mock),
             edge: Some(EdgeConfig::with_static_token(&relay.url, "test")),
         },
     );
@@ -627,7 +627,7 @@ async fn legacy_admission_rechecks_owner_and_retires_only_the_captured_wake() {
         store.clone(),
         DocHostConfig {
             device_id: "host".into(),
-            default_harness: HarnessId::Mock,
+            default_harness: Some(HarnessId::Mock),
             edge: None,
         },
     );
@@ -1488,7 +1488,7 @@ async fn a_dropped_handle_ends_its_viewers_streams() {
         Arc::new(DocsStore::open(dir.path()).unwrap()),
         DocHostConfig {
             device_id: "here".into(),
-            default_harness: HarnessId::Mock,
+            default_harness: Some(HarnessId::Mock),
             edge: None,
         },
     );
@@ -1848,7 +1848,7 @@ async fn reopening_a_stale_relayed_chat_brings_what_its_host_finished_meanwhile(
         store.clone(),
         DocHostConfig {
             device_id: "viewer".into(),
-            default_harness: HarnessId::Mock,
+            default_harness: Some(HarnessId::Mock),
             edge: Some(EdgeConfig::with_static_token(&room.url, "test")),
         },
     );

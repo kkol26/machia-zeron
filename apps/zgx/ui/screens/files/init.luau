@@ -50,6 +50,7 @@ export type Props = {
 	-- A tab's own view of its folder (the panel's): its id, and what opens
 	-- a file in a new tab (a file picked while this one has unsaved edits).
 	view: string?,
+	reuse_preview: boolean?,
 	on_open_in_new_tab: ((path: string) -> ())?,
 	-- The file a new tab opens with.
 	initial: string?,
@@ -201,6 +202,7 @@ end
 
 -- The pane for one folder, through view `v` (the file open).
 local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): Node
+	v.reuse_preview = props.reuse_preview
 	-- A review comment being written in this view: where, and (editing
 	-- one staged) which; its words. Kept by the view, across a reload.
 	local draft = ui.state(`files_comment:{v.id}`, nil :: { path: string, line: number, editing: string? }?)
@@ -581,7 +583,7 @@ local Folder = ui.component(function(props: Props): Node
 	end
 	local box: { [any]: any } = {}
 	for k, v in props do
-		if k ~= "project" and k ~= "session" and k ~= "radius" and k ~= "children" and k ~= "view" and k ~= "on_open_in_new_tab" and k ~= "initial" and k ~= "open_elsewhere" and k ~= "on_add_to_chat" and k ~= "escape_hint" then
+		if k ~= "project" and k ~= "session" and k ~= "radius" and k ~= "children" and k ~= "view" and k ~= "on_open_in_new_tab" and k ~= "initial" and k ~= "open_elsewhere" and k ~= "on_add_to_chat" and k ~= "escape_hint" and k ~= "reuse_preview" then
 			box[k] = v
 		end
 	end

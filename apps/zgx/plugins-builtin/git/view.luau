@@ -368,13 +368,20 @@ return function(zeron: any, Repo: any, words: any)
 		-- reflows live as an edge is dragged.)
 		local width = ui.use_state("")
 		local scope_wrapped = ui.use_state(false)
+		local head_ref = ui.ref()
+		local function compact_head(): boolean
+			local w = head_ref.width or 0
+			return w > 0 and w < 280
+		end
 
 		-- (A band as the panel's others are: the browser's bar, the file's
 		-- head; 40 points, its controls the panel's 24, its first under the
 		-- strip's first tab, its last under the strip's end.)
-		local head = ui.row {
+		local head = ui.div {
 			id = "git-head",
+			ref = head_ref,
 			w_full = true,
+			direction = function(): Direction return if compact_head() then "column_reverse" else "row" end,
 			-- (40 points, as the panel's other bands; taller only when what
 			-- Changes is of and its base must take two lines.)
 			min_h = 40,
@@ -385,7 +392,7 @@ return function(zeron: any, Repo: any, words: any)
 			shrink = 0,
 			gap = "$space.1",
 			-- (Its ends on the first line: the base, wrapped, under it.)
-			items = "start",
+			items = function(): Align return if compact_head() then "stretch" else "start" end,
 			-- At the band's start, what Changes is of and, at the Branch
 			-- scope, what it's against, on one line; the base goes under it
 			-- only when the band has no room for both.
@@ -415,6 +422,7 @@ return function(zeron: any, Repo: any, words: any)
 				shrink = 0,
 				gap = "$space.1",
 				items = "center",
+				justify = "end",
 				branch_switcher(m),
 				more_menu(m),
 			},

@@ -26,6 +26,7 @@ mod commands;
 mod delegation;
 mod mcp_servers;
 mod plugins;
+mod tasks;
 mod themes;
 pub use plugins::ListedTool;
 pub(crate) use plugins::is_plugin_tool_name;
@@ -321,6 +322,7 @@ fn catalog() -> Vec<ToolDef> {
     tools.extend(themes::catalog());
     tools.extend(commands::catalog());
     tools.extend(mcp_servers::catalog());
+    tools.extend(tasks::catalog());
     tools
 }
 
@@ -961,6 +963,9 @@ impl Tools {
             }
             tool if mcp_servers::NAMES.contains(&tool) => {
                 return self.mcp_servers(tool, args).await;
+            }
+            tool if tasks::NAMES.contains(&tool) => {
+                return self.tasks(tool, args).await;
             }
             plugin if is_plugin_tool_name(plugin) => {
                 return self.call_plugin_tool(plugin, args).await;

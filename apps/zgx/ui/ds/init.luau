@@ -22,6 +22,7 @@ local model_picker = require("@self/model_picker")
 local status = require("@self/status")
 local sidebar = require("@self/sidebar")
 export type SidebarSession = sidebar.Session
+export type SidebarChildSession = sidebar.ChildSession
 export type SidebarProject = sidebar.Project
 export type StatusKind = status.Kind
 export type Harness = model_picker.Harness
@@ -197,4 +198,9 @@ return {
 	island = require("@self/island"),
 	-- Frosted or opaque, for the whole app.
 	material = require("@self/material"),
+	SubtaskProposal = require("@self/subtask_proposal"),
+	TaskGraph = require("@self/task_graph"),
+	TaskInspector = require("@self/task_inspector"),
+	ModelCarousel = require("@self/model_carousel"),
+	TaskFocusView = require("@self/task_focus_view"),
 }

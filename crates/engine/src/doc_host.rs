@@ -278,7 +278,7 @@ pub use relay::relay_layer_enabled;
 pub struct DocHostConfig {
     pub device_id: String,
     /// Harness for doc-command runs on chats without a workspace `config` row.
-    pub default_harness: HarnessId,
+    pub default_harness: Option<HarnessId>,
     /// When present, each opened chat joins its edge session room. `None` = fully
     /// offline operation (local snapshots only).
     pub edge: Option<EdgeConfig>,
@@ -5562,7 +5562,7 @@ impl DocHost {
         request.prompt = prompt;
         request.resume = None; // dispatch re-derives the harness session
         request.attachments = attachments;
-        let harness = self.harness_for_request(chat_id, &request);
+        let harness = self.harness_for_request(chat_id, &request).ok_or_else(crate::no_default_agent)?;
         self.dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id))
             .await?;
         if let Some(cfg) = &item.config
@@ -5980,6 +5980,28 @@ impl DocHost {
         Ok(())
     }
 
+    pub(crate) async fn edit_prompt(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        original: &str,
+        replacement: &str,
+    ) -> Result<(), EngineError> {
+        if !self.is_host(chat_id) {
+            return Err(EngineError::Other("Edit the prompt on the chat's host".into()));
+        }
+        let handle = self.open(chat_id)?;
+        let _prompt = handle.command_drain_lock.lock().await;
+        if self.sessions().is_some_and(|sessions| {
+            sessions.turn_in_flight(chat_id) || sessions.revival_pending(chat_id)
+        }) {
+            return Err(EngineError::Other("Stop the current run before editing a prompt".into()));
+        }
+        handle.doc.replace_user_message_text(message_id, original, replacement)?;
+        handle.publish_messages();
+        Ok(())
+    }
+
     /// Host side of [`zeron_rpc::methods::RELAY_COMMAND`]: evaluate the
     /// forwarded entry against OUR doc (dedupe/TTL/supersede rules apply
     /// unchanged), claim its client-minted id in the processed ledger, then
@@ -6272,12 +6294,16 @@ impl DocHost {
         self.workspace().is_none_or(|ws| ws.is_host(chat_id))
     }
 
+    pub(crate) fn default_harness(&self) -> Option<HarnessId> {
+        self.inner.config.default_harness.or_else(|| self.sessions()?.first_available_harness())
+    }
+
     /// Chat-config harness when the workspace row carries one, else the default.
-    pub(crate) fn harness_for(&self, chat_id: &str) -> HarnessId {
+    pub(crate) fn harness_for(&self, chat_id: &str) -> Option<HarnessId> {
         self.workspace()
             .and_then(|ws| ws.chat_config(chat_id))
             .map(|config| config.harness)
-            .unwrap_or(self.inner.config.default_harness)
+            .or_else(|| self.default_harness())
     }
 
     /// The harness a request dispatches on: the request's own pick when it
@@ -6287,8 +6313,8 @@ impl DocHost {
         &self,
         chat_id: &str,
         request: &zeron_proto::RunRequest,
-    ) -> HarnessId {
-        request.harness.unwrap_or_else(|| self.harness_for(chat_id))
+    ) -> Option<HarnessId> {
+        request.harness.or_else(|| self.harness_for(chat_id))
     }
 
     /// Drain pending commands (host-only): evaluate → mark processed BEFORE execute →
@@ -6780,7 +6806,7 @@ impl DocHost {
                         fresh_worktree.as_ref(),
                     );
                 }
-                let harness = self.harness_for_request(chat_id, &request);
+                let harness = self.harness_for_request(chat_id, &request).ok_or_else(crate::no_default_agent)?;
                 // A row with no config renders no harness glyph (and every
                 // later dispatch falls back to the engine default), so stamp
                 // what this run actually executes with. Claimed rows and
@@ -6966,7 +6992,7 @@ impl DocHost {
                     tracing::warn!(chat = %chat_id, request = %request_id, error = %err,
                         "orphaned input resolve failed");
                 }
-                let harness = self.harness_for_request(chat_id, &request);
+                let harness = self.harness_for_request(chat_id, &request).ok_or_else(crate::no_default_agent)?;
                 self.dispatch_with_source_context(sessions, chat_id, harness, request, None)
                     .await?;
                 Ok((
@@ -7124,7 +7150,7 @@ impl DocHost {
                 // A reused config must not re-inline the PREVIOUS turn's
                 // images; this prompt's own refs (if any) ride its text.
                 request.attachments = Vec::new();
-                let harness = self.harness_for_request(chat_id, &request);
+                let harness = self.harness_for_request(chat_id, &request).ok_or_else(crate::no_default_agent)?;
                 self.dispatch_with_source_context(sessions, chat_id, harness, request, message_id)
                     .await?;
                 handle.queue_paused.store(false, Ordering::Release);
@@ -7565,7 +7591,7 @@ mod transfer_progress_tests {
             store,
             DocHostConfig {
                 device_id: "dev-test".into(),
-                default_harness: zeron_proto::HarnessId::Mock,
+                default_harness: Some(zeron_proto::HarnessId::Mock),
                 edge: None,
             },
         );
@@ -7845,7 +7871,7 @@ mod source_context_tests {
             store,
             DocHostConfig {
                 device_id: "device-a".into(),
-                default_harness: zeron_proto::HarnessId::Mock,
+                default_harness: Some(zeron_proto::HarnessId::Mock),
                 edge: None,
             },
         );
@@ -7923,7 +7949,7 @@ mod degrade_grace_tests {
             Arc::new(zeron_sync::DocsStore::open(dir.path()).unwrap()),
             DocHostConfig {
                 device_id: "local".into(),
-                default_harness: HarnessId::Mock,
+                default_harness: Some(HarnessId::Mock),
                 edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
             },
         );
@@ -8103,7 +8129,7 @@ mod publication_eviction_tests {
             store.clone(),
             DocHostConfig {
                 device_id: "host".into(),
-                default_harness: HarnessId::Mock,
+                default_harness: Some(HarnessId::Mock),
                 edge: None,
             },
         );
@@ -8150,7 +8176,7 @@ mod publication_eviction_tests {
             store,
             DocHostConfig {
                 device_id: "host".into(),
-                default_harness: HarnessId::Mock,
+                default_harness: Some(HarnessId::Mock),
                 edge: None,
             },
         );
@@ -8195,7 +8221,7 @@ mod publication_eviction_tests {
             store,
             DocHostConfig {
                 device_id: "host".into(),
-                default_harness: HarnessId::Mock,
+                default_harness: Some(HarnessId::Mock),
                 edge: None,
             },
         );
@@ -8232,7 +8258,7 @@ mod publication_eviction_tests {
             store.clone(),
             DocHostConfig {
                 device_id: "host".into(),
-                default_harness: HarnessId::Mock,
+                default_harness: Some(HarnessId::Mock),
                 edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
             },
         );
@@ -8271,7 +8297,7 @@ mod publication_eviction_tests {
             store,
             DocHostConfig {
                 device_id: "host".into(),
-                default_harness: HarnessId::Mock,
+                default_harness: Some(HarnessId::Mock),
                 edge: None,
             },
         );
@@ -8295,7 +8321,7 @@ mod publication_eviction_tests {
             Arc::new(DocsStore::open(dir.path()).unwrap()),
             DocHostConfig {
                 device_id: "host".into(),
-                default_harness: HarnessId::Mock,
+                default_harness: Some(HarnessId::Mock),
                 edge: None,
             },
         );
@@ -8325,7 +8351,7 @@ mod publication_eviction_tests {
             store,
             DocHostConfig {
                 device_id: "host".into(),
-                default_harness: HarnessId::Mock,
+                default_harness: Some(HarnessId::Mock),
                 edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
             },
         );
@@ -8353,7 +8379,7 @@ mod publication_eviction_tests {
             store.clone(),
             DocHostConfig {
                 device_id: "writer".into(),
-                default_harness: HarnessId::Mock,
+                default_harness: Some(HarnessId::Mock),
                 edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
             },
         );
@@ -8383,7 +8409,7 @@ mod publication_eviction_tests {
             store.clone(),
             DocHostConfig {
                 device_id: "writer".into(),
-                default_harness: HarnessId::Mock,
+                default_harness: Some(HarnessId::Mock),
                 edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
             },
         );
@@ -8403,7 +8429,7 @@ mod publication_eviction_tests {
             store.clone(),
             DocHostConfig {
                 device_id: "host".into(),
-                default_harness: HarnessId::Mock,
+                default_harness: Some(HarnessId::Mock),
                 edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
             },
         );
@@ -8437,7 +8463,7 @@ mod publication_eviction_tests {
         let store = Arc::new(DocsStore::open(dir.path()).unwrap());
         let host = DocHost::new(
             store,
-            DocHostConfig { device_id: "here".into(), default_harness: HarnessId::Mock, edge: None },
+            DocHostConfig { device_id: "here".into(), default_harness: Some(HarnessId::Mock), edge: None },
         );
         let handles: Vec<_> = (0..12).map(|i| host.open(&format!("chat-{i}")).unwrap()).collect();
         for handle in &handles {
@@ -8478,7 +8504,7 @@ mod publication_eviction_tests {
         let store = Arc::new(DocsStore::open(dir.path()).unwrap());
         let host = DocHost::new(
             store,
-            DocHostConfig { device_id: "here".into(), default_harness: HarnessId::Mock, edge: None },
+            DocHostConfig { device_id: "here".into(), default_harness: Some(HarnessId::Mock), edge: None },
         );
         let handle = host.open("big").unwrap();
         for i in 0..200 {
@@ -8522,7 +8548,7 @@ mod publication_eviction_tests {
             store.clone(),
             DocHostConfig {
                 device_id: "writer".into(),
-                default_harness: HarnessId::Codex,
+                default_harness: Some(HarnessId::Codex),
                 edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
             },
         );

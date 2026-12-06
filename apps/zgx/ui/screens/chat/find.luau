@@ -183,6 +183,11 @@ local function bind(name: string, messages: any, can_open: () -> boolean, bar_id
 	-- The bar, over the conversation's top end: shown while open.
 	function M.Bar(): Node
 		local input = ui.ref()
+		local bar = ui.ref()
+		local function compact(): boolean
+			local w = bar.width or 0
+			return w > 0 and w < 250
+		end
 		ui.effect(function()
 			if focus:get() > 0 and M.shown:peek() then
 				ui.after(0, function()
@@ -197,76 +202,90 @@ local function bind(name: string, messages: any, can_open: () -> boolean, bar_id
 			function(): boolean
 				return M.shown:get()
 			end,
-			ui.row {
-				id = bar_id,
-				role = "toolbar",
-				label = ui.t("chat.find.toolbar"),
+			ui.column {
 				absolute = true,
-				top = 8,
-				right = 16,
-				w = 380,
-				p = "$space.1",
-				gap = "$space.1",
-				items = "center",
-				rounded = "$radius.lg",
-				bg = "$surface.overlay",
-				border = 1,
-				border_color = "$border.subtle",
-				shadow = "$shadow.lg",
-				ui.div {
-					w = "$zeron.icon_button.sm",
-					shrink = 0,
+				top = "$space.2",
+				left = "$space.4",
+				right = "$space.4",
+				items = "end",
+				pointer_events = "none",
+				ui.row {
+					id = bar_id,
+					ref = bar,
+					role = "toolbar",
+					label = ui.t("chat.find.toolbar"),
+					w_full = true,
+					max_w = 380,
+					flex_wrap = compact,
+					justify = "end",
+					pointer_events = "auto",
+					p = "$space.1",
+					gap = "$space.1",
 					items = "center",
-					justify = "center",
-					color = "$text.tertiary",
-					ds.Icon { name = "search" :: any, size = 14 },
-				},
-				ds.TextField {
-					input_ref = input,
-					value = M.query,
-					name = ui.t("chat.find.find") :: any,
-					placeholder = function(): string
-						return locale.s("chat.find.find")
-					end,
-					size = "sm",
-					grow = 1,
-					select_on_focus = true,
-					trailing = ui.row {
-						pr = "$space.1",
-						ds.FadeText {
-							tally,
-							literal = true,
-							max_w = 120,
-							tabular = true,
-							text_size = "$font.size.xs",
-							color = "$text.tertiary",
+					rounded = "$radius.lg",
+					bg = "$surface.overlay",
+					border = 1,
+					border_color = "$border.subtle",
+					shadow = "$shadow.lg",
+					ui.div {
+						hidden = compact,
+						w = "$zeron.icon_button.sm",
+						shrink = 0,
+						items = "center",
+						justify = "center",
+						color = "$text.tertiary",
+						ds.Icon { name = "search" :: any, size = 14 },
+					},
+					ui.row {
+						grow = 1, min_w = 0, w_full = compact,
+						ds.TextField {
+							input_ref = input,
+							value = M.query,
+							name = ui.t("chat.find.find") :: any,
+							placeholder = function(): string
+								return locale.s("chat.find.find")
+							end,
+							size = "sm",
+							grow = 1,
+							select_on_focus = true,
+							trailing = ui.row {
+								pr = "$space.1",
+								ds.FadeText {
+									tally,
+									literal = true,
+									max_w = 120,
+									tabular = true,
+									text_size = "$font.size.xs",
+									color = "$text.tertiary",
+								},
+							},
+							on_key = function(e: any): boolean?
+								local k = string.lower(e.key)
+								if k == "enter" then
+									M.step(if e.shift then -1 else 1)
+									return true
+								elseif k == "arrowdown" then
+									M.step(1)
+									return true
+								elseif k == "arrowup" then
+									M.step(-1)
+									return true
+								elseif k == "escape" then
+									M.close()
+									return true
+								end
+								return nil
+							end,
 						},
 					},
-					on_key = function(e: any): boolean?
-						local k = string.lower(e.key)
-						if k == "enter" then
-							M.step(if e.shift then -1 else 1)
-							return true
-						elseif k == "arrowdown" then
-							M.step(1)
-							return true
-						elseif k == "arrowup" then
-							M.step(-1)
-							return true
-						elseif k == "escape" then
-							M.close()
-							return true
-						end
-						return nil
-					end,
-				},
-				glyph("chat.find.previous", "arrow-up", function()
-					M.step(-1)
-				end, none),
-				glyph("chat.find.next", "arrow-down", function()
-					M.step(1)
-				end, none),
-				glyph("common.close", "close", M.close),
+					glyph("chat.find.previous", "arrow-up", function()
+						M.step(-1)
+					end, none),
+					glyph("chat.find.next", "arrow-down", function()
+						M.step(1)
+					end, none),
+					glyph("common.close", "close", M.close),
+				}
 			}
 		)
 	end

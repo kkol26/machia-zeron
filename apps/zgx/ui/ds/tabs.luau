@@ -33,6 +33,7 @@ export type Props = {
 	-- edges (Settings.Catalog).
 	inset: any?,
 	on_change: ((value: any) -> ())?,
+	on_close: ((option: Option) -> ())?,
 }
 
 local SPRING: SpringOptions = motion.TAB_SPRING
@@ -46,6 +47,7 @@ return ui.component(function(props: Props): Node
 	local H = if pill then (if size == "sm" then 26 else 30) else (if size == "sm" then 32 else 36)
 	local refs: { any } = {}
 	local tabs: { Node } = {}
+	local keyboard_tabs: { string } = {}
 	local index = ui.computed(function(): number
 		local v = value:get()
 		for i, o in props.options do
@@ -64,13 +66,18 @@ return ui.component(function(props: Props): Node
 			props.on_change(o.value)
 		end
 	end
-	for _, o in props.options do
+	for i, o in props.options do
 		local ref = ui.ref()
 		table.insert(refs, ref)
+		if props.on_close and not o.disabled then table.insert(keyboard_tabs, tostring(i)) end
 		local function chosen(): boolean
 			return value:get() == o.value
 		end
 		local hovered = ui.use_state(false)
+		local close = props.on_close
+		local navigate = if close then TabStrip.keys(tostring(i), function() return keyboard_tabs end,
+			function(id) choose(props.options[tonumber(id) :: number]) end,
+			function(id) return refs[tonumber(id) :: number] end) else nil
 		local ink = function()
 			if o.disabled then
 				return "$text.disabled"
@@ -104,6 +111,7 @@ return ui.component(function(props: Props): Node
 				cursor = if o.disabled then nil else "pointer",
 				h = H,
 				px = if pill then "$space.3" else "$space.1",
+				pr = if close then "$space.1" else nil,
 				gap = "$zeron.space.tight",
 				items = "center",
 				shrink = 0,
@@ -115,7 +123,7 @@ return ui.component(function(props: Props): Node
 				-- underline look stays as it was.)
 				hover = if o.disabled then nil else { color = "$text.primary" },
 				active = if pill and not o.disabled then { bg = "$pressed" } else nil,
-				on_hover = if pill and not o.disabled
+				on_hover = if (pill or close) and not o.disabled
 					then function(inside: boolean)
 						hovered:set(inside)
 					end
@@ -124,9 +132,17 @@ return ui.component(function(props: Props): Node
 				on_click = function()
 					choose(o)
 				end,
-				on_focus = function()
+				on_aux_click = if close then function(e)
+					if e.button == "middle" then close(o) end
+				end else nil,
+				on_key = if close and navigate then function(e): boolean
+					if e.key ~= "Delete" then return navigate(e) end
+					close(o)
+					return true
+				end else nil,
+				on_focus = if not close then function()
 					choose(o)
-				end,
+				end else nil,
 				if pill
 					then TabStrip.Wash(function(): boolean
 						return hovered:get() and not chosen()
@@ -139,6 +155,10 @@ return ui.component(function(props: Props): Node
 					weight = "$font.weight.medium",
 				},
 				count,
+				if close then TabStrip.CloseSlot {
+					hovered = hovered, label = `Close {o.label}`, size = 18,
+					on_close = function() close(o) end,
+				} else nil,
 			}
 		)
 	end

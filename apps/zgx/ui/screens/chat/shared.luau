@@ -23,6 +23,7 @@ local Draft = require("@ds/draft_text")
 local ComposerAtoms = require("@ds/composer_atoms")
 local AttachmentMentions = require("@ds/attachment_mentions")
 local Carried = require("@app/screens/chat/carried")
+local VisualDraft = require("@ds/visual_draft")
 local M = {}
 
 -- The draft, what it carries, the options picked in a question being
@@ -92,6 +93,9 @@ M.at_foot = ui.shared("chat.pills.at_foot", "page")
 -- (The chat page's pair, by its old names.)
 M.jump_width = M.pill_width_of("jump", "page")
 M.pill_width = M.pill_width_of("waiting", "window")
+-- Horizontal shift (<= 0) for the main chat column while the workspace
+-- summary popup is open, moving it left when there is room on the left.
+M.summary_shift = ui.shared("chat.summary_shift", 0)
 -- Each chat's place as it was left (its `anchor`; none, its end), by
 -- session id: switched back to, a chat opens where it was read.
 M.places = ui.shared("chat.transcript.places", {} :: { [string]: any })
@@ -574,6 +578,10 @@ function M.attach_files(files: { any }, key: string?): { any }
 			name = name,
 			src = if picture then f.path else nil,
 			path = f.path,
+			visual_note = f.visual_note,
+			visual_source = f.visual_source,
+			visual_selection = f.visual_selection,
+			meta = if f.visual_note then VisualDraft.comment_text(f.visual_note, f.visual_selection) else nil,
 		}
 		M.push_cargo(key, item)
 		table.insert(added, item)
@@ -582,6 +590,24 @@ function M.attach_files(files: { any }, key: string?): { any }
 		M.focus:add(1)
 	end
 	return added
+end
+
+-- Capture the draft key when the tool opens so switching chats during a
+-- capture or PNG write still leaves the attachment with the original draft.
+function M.visual_target(key: string?): VisualDraft.Attach
+	local draft = key or M.showing()
+	return function(picture, note, source, selection)
+		M.attach_files({ {
+			path = picture.path,
+			name = picture.name,
+			visual_note = note,
+			visual_source = source,
+			visual_selection = selection,
+		} }, draft)
+		if M.showing() == draft then
+			M.focus:add(1)
+		end
+	end
 end
 
 -- Files dragged and dropped onto a chat or its composer: attach to cargo
@@ -604,6 +630,25 @@ function M.attach_pasted_image(path: string, key: string?)
 		end
 	end
 	M.attach_files({ { name = AttachmentMentions.pasted_name(existing), path = path } }, key)
+end
+
+function M.choose_attachments(key: string?, on_attach: (() -> ())?)
+	ui.open_files({ title = ui.t("chat.composer.attach_files"):get(), multiple = true }):after(function(files: any)
+		if files and #files > 0 then
+			M.attach_files(files, key)
+			if on_attach then on_attach() end
+		end
+	end, function() end)
+end
+
+function M.paste_attachment(key: string?, on_attach: (() -> ())?): boolean
+	require("@app/screens/chat/store").paste_image():after(function(path: string?)
+		if type(path) == "string" and path ~= "" then
+			M.attach_pasted_image(path, key)
+			if on_attach then on_attach() end
+		end
+	end, function() end)
+	return true
 end
 
 -- Files of the project (the files pane's, dragged here or its "Add to

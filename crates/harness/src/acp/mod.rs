@@ -4282,8 +4282,7 @@ impl Harness for AcpHarness {
     fn model_context(&self) -> Result<Option<crate::ModelContext>, HarnessError> {
         let binary = match self.resolve_launch()? {
             // (A registry agent's own entry, not the Node.js that runs it.)
-            Launch::Program(_, _) if let Some(path) = self.executable_path().filter(|_| self.spec.id.registry().is_some()) => path,
-            Launch::Program(path, _) => path,
+            Launch::Program(path, _) => self.spec.id.registry().and_then(|_| self.executable_path()).unwrap_or(path),
             Launch::Managed { pin, bin_name, .. } => {
                 crate::adapter_install::installed_entry(&pin, bin_name)
                     .unwrap_or_else(|| PathBuf::from(format!("{}@{}", pin.name, pin.version)))

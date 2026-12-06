@@ -1,6 +1,6 @@
 -- Picking the model an agent runs, as Zeron's compact picker does
 -- (crates/ui/src/pickers.rs, render_harness_model_popover and
--- pickers/compact.rs): it opens folded on the chosen model, its options
+-- pickers/compact.rs): it can open folded on the chosen model, its options
 -- (Devin Fusion's lead and sidekick, each a row opening its choices beside
 -- the panel) under it, then its reasoning (an EffortSlider, its fill in
 -- ASCII, Fast mode's bolt in its header). A press on the model opens the
@@ -15,6 +15,7 @@
 local control = require("@self/control")
 local Dropdown = require("@self/dropdown")
 local Mark = require("@self/mark")
+local ModelMaker = require("@self/model_maker")
 local AgentMark = require("@self/agent_mark")
 local EffortSlider = require("@self/effort_slider")
 local Switch = require("@self/switch")
@@ -108,6 +109,10 @@ export type Props = {
 	tone: Dropdown.Tone?,
 	label: string?,
 	placement: { side: string?, align: string?, offset: number? }?,
+	-- Keep the tabs, search and model list visible while the panel is open.
+	always_expanded: boolean?,
+	-- Open on the complete model list and leave the agent tabs available as filters.
+	browse_all: boolean?,
 	-- The panel read bottom up (opening above its trigger).
 	bottom_up: boolean?,
 	-- The models starred (by value), kept across launches unless given.
@@ -144,6 +149,7 @@ local function ordered(m: Model): { Option }
 end
 -- The starred tab's id (no agent's).
 local STARRED = "*starred"
+local ALL_MODELS = "*all"
 
 -- The models starred (by value), kept across launches: one set every
 -- picker shares (a star given in one shows in the rest), unless a picker
@@ -288,6 +294,9 @@ return ui.component(function(props: Props): Node
 		if t then
 			return t
 		end
+		if props.browse_all then
+			return ALL_MODELS
+		end
 		local agent = chosen_agent()
 		if agent then
 			return agent.id
@@ -328,13 +337,18 @@ return ui.component(function(props: Props): Node
 		local models = read(props.models) :: { Model }
 		for _, m in models do
 			local agent = by_agent[m.harness]
+			local maker = ModelMaker(m.harness, m.value, if m.provider then m.provider.id else nil) :: Mark.Name?
+			local same_as_agent = m.provider ~= nil and (
+				string.lower(m.provider.id or "") == string.lower(m.harness or "")
+				or (agent ~= nil and string.lower(m.provider.name or "") == string.lower(agent.label or ""))
+			)
 			table.insert(out, {
 				value = m.value,
 				label = m.label,
-				mark = if agent then agent.mark else nil,
-				svg = if agent then agent.icon else nil,
+				mark = maker or (if agent then agent.mark else nil),
+				svg = if agent and not maker then agent.icon else nil,
 				svg_seed = m.harness,
-				hint = if m.provider then m.provider.name else nil,
+				hint = if m.provider and not same_as_agent then m.provider.name else nil,
 				-- (Always: where a model comes from is part of which it is.)
 				hint_when_found = nil,
 			})
@@ -843,7 +857,9 @@ return ui.component(function(props: Props): Node
 		say = named,
 		say_mark = function(): Mark.Name?
 			local agent = chosen_agent()
-			return if agent and not agent.icon then agent.mark else nil
+			local model = current()
+			local maker = ModelMaker(if agent then agent.id else nil, shown_id(), if model and model.provider then model.provider.id else nil) :: Mark.Name?
+			return maker or (if agent and not agent.icon then agent.mark else nil)
 		end,
 		value = shown_model,
 		items = items :: any,
@@ -871,6 +887,9 @@ return ui.component(function(props: Props): Node
 			return if agent then locale.s("ds.model_picker.search_agent", { agent = agent.label }) else locale.s("ds.model_picker.search_all")
 		end,
 		filter = function(item: Dropdown.Item): boolean
+			if viewed() == ALL_MODELS then
+				return true
+			end
 			if viewed() == STARRED then
 				return starred(item.value)
 			end
@@ -905,17 +924,24 @@ return ui.component(function(props: Props): Node
 			end
 		end,
 		-- (Nothing chosen, nothing to fold onto: opened out.)
-		expanded = function(): boolean
+		expanded = if props.always_expanded then nil else function(): boolean
 			return expanded:get() or current() == nil
 		end,
-		on_expand = function()
+		on_expand = if props.always_expanded then nil else function()
 			expanded:set(true)
 		end,
 		keep_open = true,
+		stable_list_height = props.always_expanded,
 		on_choose = function(v: string)
+			local chosen = by_id:peek()[v]
+			if chosen and (not chosen.efforts or #chosen.efforts == 0) then
+				props.effort:set(nil)
+			end
 			props.model:set(v)
-			expanded:set(false)
-			tab:set(nil)
+			if not props.always_expanded then
+				expanded:set(false)
+				tab:set(nil)
+			end
 		end,
 		on_escape = function(): boolean
 			-- Opened out, Escape folds it back (onto the chosen model, its
@@ -953,6 +979,8 @@ return ui.component(function(props: Props): Node
 				-- Its tabs to the side away from the list, so the bar (4 past
 				-- them, on the rule by the list) stays inside the strip's clip.
 				items = if bottom_up then "end" else "start",
+				if props.browse_all then tab_of(ALL_MODELS, locale.t("ds.model_picker.all_models"),
+					Icon { name = "list", size = 16 }) else nil,
 				starred_tab,
 				agent_tabs,
 			},

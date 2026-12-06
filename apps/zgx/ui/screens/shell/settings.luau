@@ -26,6 +26,7 @@
 
 local motion = require("@ds/motion")
 local ds = require("@ds")
+local SidebarHeader = require("@ds/sidebar_header")
 local route = require("@app/screens/shell/route")
 
 local M = {}
@@ -44,9 +45,15 @@ export type Page = {
 	-- The heading it's listed under ("Personal", "Devices", …): a heading
 	-- shows where the group changes, down the list's order.
 	group: string?,
+	-- The route is opened by another entry point and omitted from the list.
+	hidden: boolean?,
 	-- In the icon's place in the list: a tile (a plugin's, as its row on
 	-- the Plugins page has it).
 	tile: { label: string, hue: string? }?,
+	-- A page may replace Settings' navigation with its own sidebar while open.
+	navigation: ((props: any) -> Node)?,
+	-- Its own width, when that sidebar should not share Settings' width.
+	navigation_width: State<number>?,
 }
 
 -- The pages: their ids in order (a state, so the list follows them), and
@@ -108,7 +115,7 @@ function M.add(page: Page)
 	pages[page.id] = page
 	-- (Listed once: the list outlives a reload of the scripts, as the
 	-- pages are added again.)
-	if table.find(order:peek(), page.id) then
+	if page.hidden or table.find(order:peek(), page.id) then
 		return
 	end
 	local ids = table.clone(order:peek())
@@ -228,7 +235,10 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 	local function list_w(): number
 		local fit: any = require("@app/screens/shell/fit")
 		local sidebar: any = require("@app/screens/shell/sidebar")
-		return math.clamp(sidebar.width:get(), fit.SIDEBAR_MIN, fit.SIDEBAR_MAX)
+		local id = route.current:get().page
+		local page = if id then M.page(id) else nil
+		local width = if page and page.navigation_width then page.navigation_width else sidebar.width
+		return math.clamp(width:get(), fit.SIDEBAR_MIN, fit.SIDEBAR_MAX)
 	end
 	-- Where the page is scrolled, as the view has it: `M.scroll` as it was,
 	-- put back until a layout keeps it. (A view made again, the scripts
@@ -305,7 +315,24 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 					return list_open:get() <= 0
 				end
 				else nil,
-			ds.Settings.Nav {
+			ui.presence(function(): string
+				local id = route.current:get().page
+				local page = if id then M.page(id) else nil
+				return if page and page.navigation then id :: string else ""
+			end, function(id: string): Node
+				if id ~= "" then
+					local page = M.page(id)
+					if page and page.navigation then
+						return page.navigation({
+							width = page.navigation_width or require("@app/screens/shell/sidebar").width,
+							min_w = require("@app/screens/shell/fit").SIDEBAR_MIN,
+							max_w = require("@app/screens/shell/fit").SIDEBAR_MAX,
+							top = if inset then nil else TITLE_H,
+							card = inset,
+						})
+					end
+				end
+				return ds.Settings.Nav {
 				card = inset,
 				value = ui.computed(function(): string?
 					return route.current:get().page
@@ -324,7 +351,7 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 				min_w = require("@app/screens/shell/fit").SIDEBAR_MIN,
 				max_w = require("@app/screens/shell/fit").SIDEBAR_MAX,
 				top = if inset then nil else TITLE_H,
-				lead = { { value = BACK, label = ui.t("settings.shell.back") :: any, icon = "arrow-left" } },
+				lead = if inset then nil else { { value = BACK, label = ui.t("settings.shell.back") :: any, icon = "arrow-left" } },
 				items = function(): { any }
 					local out: { any } = {}
 					-- (Under one heading, "Settings", while no page has a group
@@ -370,33 +397,11 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 					add_extras()
 					return out
 				end,
-				head = if head then head() else nil,
+				head = if head then head() elseif inset then SidebarHeader { id = "settings-sidebar-heading", title = ui.t("settings.shell.heading") } else nil,
 				hide_rows = replaces,
 				foot = ui.slot("settings.nav", { w_full = true, gap = "$zeron.list.gap" }),
-				-- You and settings, as the main sidebar's foot: you open your
-				-- profile; settings' button, on here, closes them.
-				account = (function(): Node?
-					local sidebar: any = require("@app/screens/shell/sidebar")
-					if not sidebar.account then
-						return nil
-					end
-					return ds.AccountRow {
-						name = function(): string
-							return sidebar.user().name
-						end,
-						id = function(): string?
-							return sidebar.user().id
-						end,
-						avatar = function(): string?
-							return (sidebar.user() :: any).avatar
-						end,
-						on_user = sidebar.account.on_user,
-						user_open = sidebar.account.user_open,
-						on_settings = sidebar.account.on_settings,
-						settings_open = sidebar.account.settings_open,
-					}
-				end)(),
-			},
+				}
+			end, { w_full = true, h_full = true }),
 			-- Its strip, with the window's buttons in it, moves the window.
 			if inset then nil else ui.div { id = "settings-nav-drag", absolute = true, left = 0, right = 0, top = 0, h = TITLE_H, window_drag = true },
 		},

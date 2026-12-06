@@ -3185,6 +3185,13 @@ return ui.component(function(props: Props): Node
 		local w = room:get().w
 		return w > 0 and w < FIND_FOLD
 	end
+	local function compact_find(): boolean
+		local w = room:get().w
+		return w > 0 and w < 200
+	end
+	local function find_field_slot(field: Node): Node
+		return ui.row { grow = 1, min_w = 0, w_full = compact_find, field }
+	end
 	local function toggles(): Node
 		return ui.row {
 			shrink = 0,
@@ -3204,6 +3211,7 @@ return ui.component(function(props: Props): Node
 		props_.w_full = true
 		props_.gap = "$space.1"
 		props_.items = "center"
+		props_.flex_wrap = compact_find
 		return props_
 	end
 	local find_bar = ui.column {
@@ -3226,7 +3234,7 @@ return ui.component(function(props: Props): Node
 				end),
 				ui.div { w = "$zeron.icon_button.sm", shrink = 0, items = "center", justify = "center", color = "$text.tertiary", Icon { name = "search", size = 14 } }
 			),
-			TextField {
+			find_field_slot(TextField {
 				input_ref = find_input,
 				value = query,
 				name = locale.t("ds.code_editor.find") :: any,
@@ -3260,7 +3268,7 @@ return ui.component(function(props: Props): Node
 					end
 					return nil
 				end,
-			},
+			}),
 			ui.show(function(): boolean
 				return not folded_bar()
 			end, toggles()),
@@ -3288,7 +3296,7 @@ return ui.component(function(props: Props): Node
 			end,
 			ui.row(bar_row {
 				under_chevron(),
-				TextField {
+				find_field_slot(TextField {
 					value = replacement,
 					name = locale.t("ds.code_editor.replace") :: any,
 					placeholder = function(): string
@@ -3308,7 +3316,7 @@ return ui.component(function(props: Props): Node
 						end
 						return nil
 					end,
-				},
+				}),
 				Button { locale.t("ds.code_editor.replace"), tone = "secondary", size = "sm", disabled = none, on_click = replace_one },
 				Button { locale.t("ds.code_editor.replace_all"), tone = "secondary", size = "sm", disabled = none, on_click = replace_all },
 			})
@@ -3321,7 +3329,7 @@ return ui.component(function(props: Props): Node
 		border_sides = { 0, 0, 1, 0 },
 		border_color = "$border.subtle",
 		ui.text { locale.t("ds.code_editor.go_to_line_label"), ml = "$space.1", text_size = "$font.size.sm", color = "$text.secondary", shrink = 0, px = "$space.1" },
-		TextField {
+		find_field_slot(TextField {
 			input_ref = goto_input,
 			value = goto_text,
 			name = locale.t("ds.code_editor.line") :: any,
@@ -3340,7 +3348,7 @@ return ui.component(function(props: Props): Node
 				end
 				return nil
 			end,
-		},
+		}),
 	})
 
 	-- An item in the status bar: quiet text, a control when it does

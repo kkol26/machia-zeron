@@ -617,3 +617,9 @@ imply affiliation with or endorsement by those owners.
 (`apps/zgx/ui/assets/art/clouds-*.png`, `plate-*.jpg`) and
 `apps/zgx/ui/assets/favicons/ios.png` are original Zeron artwork, not
 third-party material.
+
+## Model maker logos
+
+The bundled OpenCode model maker SVGs come from [Models.dev](https://github.com/anomalyco/models.dev).
+The upstream MIT notice is retained at `apps/zgx/ui/assets/icons/LICENSE.models-dev`.
+The bundled [InclusionAI](https://github.com/inclusionAI) and [Recursive](https://recursive.com/) marks come from their respective official sites.

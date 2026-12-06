@@ -439,7 +439,7 @@ async fn disconnected_cleanup_is_durable_before_snapshot_debounce() {
     let store = Arc::new(DocsStore::open(dir.path()).unwrap());
     let config = || DocHostConfig {
         device_id: "writer".into(),
-        default_harness: HarnessId::Codex,
+        default_harness: Some(HarnessId::Codex),
         edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
     };
     let host = DocHost::new(store.clone(), config());
@@ -487,7 +487,7 @@ async fn supplied_incident_snapshots_reconcile_via_durable_bootstrap() {
         store.clone(),
         DocHostConfig {
             device_id: "test".into(),
-            default_harness: HarnessId::Codex,
+            default_harness: Some(HarnessId::Codex),
             edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
         },
     );
@@ -575,7 +575,7 @@ async fn rejected_update_retries_failed_checkpoint_and_retires_only_after_succes
         store.clone(),
         DocHostConfig {
             device_id: "writer".into(),
-            default_harness: HarnessId::Codex,
+            default_harness: Some(HarnessId::Codex),
             edge: Some(EdgeConfig::with_static_token(
                 url.replacen("ws", "http", 1),
                 "test",
@@ -664,7 +664,7 @@ async fn cold_outbox_is_published_after_restart_without_opening_the_chat() {
         store.clone(),
         DocHostConfig {
             device_id: "writer".into(),
-            default_harness: HarnessId::Mock,
+            default_harness: Some(HarnessId::Mock),
             edge: Some(EdgeConfig::with_static_token(
                 url.replacen("ws", "http", 1),
                 "test",

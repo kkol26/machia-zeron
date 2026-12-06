@@ -227,11 +227,22 @@ impl Config {
                 return Err(format!("{} is the production engine's (ZERON_ZGX_ENGINE_PRODUCTION=1 to use it anyway)", dir.display()));
             }
         }
-        let bin = var("ZERON_ZGX_ENGINE_BIN").map(|p| expand(&p, home)).or_else(|| {
-            // This checkout's: apps/zgx is two below the repository's root.
-            let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/zeron-engine");
-            built.exists().then_some(built)
-        });
+        let bin = var("ZERON_ZGX_ENGINE_BIN")
+            .map(|p| expand(&p, home))
+            .map(|path| {
+                if cfg!(windows) && path.extension().is_none() && !path.exists() {
+                    let exe = path.with_extension("exe");
+                    if exe.exists() { exe } else { path }
+                } else {
+                    path
+                }
+            })
+            .or_else(|| {
+                // This checkout's: apps/zgx is two below the repository's root.
+                let built = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!("../../target/debug/zeron-engine{}", std::env::consts::EXE_SUFFIX));
+                built.exists().then_some(built)
+            });
         Ok(Self {
             port,
             data_dir,

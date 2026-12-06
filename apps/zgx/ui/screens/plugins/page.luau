@@ -1,9 +1,9 @@
 --!strict
 -- Settings → Plugins: the plugins on one of your computers, this one first.
 -- The gallery's Plugins example (demos/example_plugins.luau) with real
--- data: the same page, search, tabs and rows. Its tabs are what's installed
--- and what's yours (there's no catalog yet). Each row is its plugin's as the
--- list changes, and what's at its end swaps only when what it can do
+-- data: installed and created-by-you filters, with a searchable grid of
+-- cards. Each card follows its plugin as the
+-- list changes, and its controls swap only when what it can do
 -- does: a switch once you've allowed it; Review while it waits for you;
 -- the folder when it can't load.
 --
@@ -34,11 +34,27 @@ local words = require("@app/screens/plugins/words")
 local plugin_settings = require("@app/screens/plugins/settings")
 local devices_page = require("@app/screens/settings/devices")
 local visits = require("@app/screens/settings/visits")
+local SearchField = require("@ds/search_field")
+local Menu = require("@ds/menu")
+local Skeleton = require("@ds/skeleton")
+local SidebarHeader = require("@ds/sidebar_header")
 
 local M = {}
+local sidebar_width = ui.persist("plugins_sidebar_width", 344)
+M.NavigationWidth = sidebar_width
 
 local tab = ui.state("plugins_tab", "installed")
 local query = ui.state("plugins_query", "")
+local nav_search_open = ui.state("plugins_nav_search_open", false)
+local nav_query = ui.state("plugins_nav_query", "")
+local sidebar_section = ui.state("plugins_sidebar_section", "plugins")
+local sidebar_plugin = ui.state("plugins_sidebar_plugin", nil :: string?)
+local settings_plugin = ui.state("plugins_settings_selected", nil :: string?)
+local sidebar_value = ui.computed(function(): string
+	local id = sidebar_plugin:get()
+	return if id then `plugin:{id}` else sidebar_section:get()
+end)
+local add_open = ui.state("plugins_add_open", false)
 -- The plugin Remove was asked of, and its device (nil: this one), kept as
 -- the dialog opened.
 local removing = ui.state("plugins_removing", nil :: string?)
@@ -206,10 +222,19 @@ local function check_updates()
 	local next = table.clone(at)
 	next[key] = os.time()
 	checked_at:set(next)
-	local p: any = state.check_updates(on)
-	if p ~= nil then
+	local ok, p: any = pcall(state.check_updates, on)
+	if ok and p ~= nil then
 		p:after(function(_: any) end, function(_: any) end)
 	end
+end
+
+local function belongs(p: state.Item, which: string): boolean
+	if which == "builtin" then
+		return p.builtin == true
+	elseif which == "yours" then
+		return p.own == true or p.author.kind == "you"
+	end
+	return true
 end
 
 local function matches(p: state.Item, q: string): boolean
@@ -223,10 +248,10 @@ end
 -- The plugins the tab holds that the search finds, on the device shown.
 local found = ui.computed(function(): { state.Item }
 	local q = string.lower(query:get())
-	local mine = tab:get() == "yours"
+	local which = tab:get()
 	local out: { state.Item } = {}
 	for _, p in state.shown:get() do
-		if (not mine or p.own or p.author.kind == "you") and matches(p, q) then
+		if belongs(p, which) and matches(p, q) then
 			table.insert(out, p)
 		end
 	end
@@ -235,18 +260,18 @@ end)
 
 -- (Another device's while its list isn't known, away or still coming: a
 -- dash, never a 0 that says it has none.)
-local function count(which: string): () -> number
-	return function(): number
+local function count(which: string): () -> string
+	return function(): string
 		if device() and (away() or state.remote:get().state ~= "ready") then
-			return "–" :: any
+			return "–"
 		end
 		local n = 0
 		for _, p in state.shown:get() do
-			if which == "installed" or p.own or p.author.kind == "you" then
+			if belongs(p, which) then
 				n += 1
 			end
 		end
-		return n
+		return tostring(n)
 	end
 end
 
@@ -623,10 +648,476 @@ local function dialogs(): { Node }
 	}
 end
 
--- The page: ds.Settings.Catalog's search, tabs, card and states (the
--- Templates page is the same), with this page's device choice, rows, empty
--- state, offline states and dialogs.
-function M.View(): Node
+local function status_now(): string
+	if device() then
+		if away() then
+			return "away"
+		end
+		return if state.remote:get().state == "ready" then "ready" else "loading"
+	end
+	return state.now:get().state
+end
+
+local function select_plugin(id: string)
+	ui.batch(function()
+		sidebar_section:set("plugins")
+		sidebar_plugin:set(id)
+	end)
+end
+
+local function navigation_items(): { any }
+	-- The navigation list is stored in computed state. Translate labels
+	-- before publishing it, and pass icon data for Settings.Nav to render.
+	local out: { any } = {
+		{ value = "plugins", label = ui.t("plugins.page.title"):get(), icon = "plug-circle" },
+		{ value = "skills", label = ui.t("plugins.page.skills"):get(), icon = "magic-stick" },
+		{ value = "mcp", label = ui.t("settings.mcp.title"):get(), icon = "remote-server" },
+		{ heading = ui.t("plugins.page.installed"):get() },
+	}
+	local q = string.lower(nav_query:get())
+	for _, plugin in state.shown:get() do
+		if matches(plugin, q) then
+			table.insert(out, {
+				value = `plugin:{plugin.id}`,
+				label = plugin.name,
+				tile = { label = plugin.name, svg = plugin.icon_svg, hue = words.hue(plugin.id) },
+				class = "settings-nav-row",
+			})
+		end
+	end
+	return out
+end
+
+function M.Navigation(props: any): Node
+	return ds.Settings.Nav {
+		card = props.card,
+		value = sidebar_value,
+		width = sidebar_width,
+		min_w = props.min_w,
+		max_w = props.max_w,
+		top = props.top,
+		items = navigation_items,
+		head = ui.column {
+			w_full = true,
+			gap = "$space.2",
+			SidebarHeader {
+				id = "customize-sidebar-heading",
+				title = ui.t("plugins.page.customize"),
+				action = ds.IconButton {
+					icon = "search",
+					label = ui.t("plugins.page.search_installed"),
+					size = "sm",
+					lit = nav_search_open,
+					on_click = function()
+						local open = not nav_search_open:peek()
+						nav_search_open:set(open)
+						if not open then nav_query:set("") end
+					end,
+				},
+			},
+			ui.show(nav_search_open, SearchField { value = nav_query, name = ui.t("plugins.page.search_installed"), placeholder = ui.t("plugins.page.search_installed"), size = "sm", w_full = true }),
+		},
+		on_choose = function(value: string)
+			if value == "plugins" or value == "skills" or value == "mcp" then
+				ui.batch(function()
+					sidebar_plugin:set(nil)
+					sidebar_section:set(value)
+				end)
+				return
+			end
+			local id = string.match(value, "^plugin:(.+)$")
+			if id then
+				select_plugin(id)
+			end
+		end,
+	}
+end
+
+local function plugin_card(p: state.Item, now: State<any>, selected: State<string?>): Node
+	return ui.column {
+		class = "plugin-market-card",
+		w_full = true,
+		min_w = 0,
+		min_h = 144,
+		p = "$space.4",
+		gap = "$space.3",
+		rounded = "$radius.xl",
+		bg = "$zeron.settings.card",
+		border = 1,
+		border_color = "$zeron.settings.edge",
+		ui.row {
+			w_full = true,
+			min_w = 0,
+			gap = "$space.3",
+			items = "start",
+			words.tile(p, 40),
+			ui.column {
+				grow = 1,
+				min_w = 0,
+				gap = "$space.1",
+				ds.Button {
+					tone = "ghost",
+					size = "sm",
+					on_click = function() selected:set(p.id) end,
+					ui.text { function(): string return now:get().name end, text_size = "$font.size.md", weight = "$font.weight.semibold", color = "$text.primary", wrap = true },
+				},
+				ui.text {
+					function(): string
+						local item = now:get()
+						return words.about(item)
+					end,
+					text_size = "$font.size.sm",
+					line_height = "$font.line.sm",
+					color = "$text.secondary",
+					wrap = true,
+				},
+				ui.text { function(): string return words.author(now:get()) end, text_size = "$font.size.xs", color = "$text.tertiary" },
+			},
+		},
+		ui.div { grow = 1, min_h = 0 },
+		ui.row {
+			w_full = true,
+			justify = "end",
+			items = "center",
+			Control { now = now, on = device_now() },
+		},
+	}
+end
+
+local function category(item: state.Item): string
+	return if item.id == "parallax-scenes" then "appearance" else "development"
+end
+
+local function builtin_group(which: string, label: string, selected: State<string?>): Node
+	local members = ui.computed(function(): { state.Item }
+		local out: { state.Item } = {}
+		for _, item in found:get() do
+			if category(item) == which then table.insert(out, item) end
+		end
+		return out
+	end)
+	return ui.show(function(): boolean return #members:get() > 0 end, ui.column {
+		w_full = true,
+		gap = "$space.2",
+		ui.text { ui.t(label), heading = 2, text_size = "$font.size.md", weight = "$font.weight.semibold", color = "$text.primary" },
+		ui.each(members, function(item: state.Item, _i: number, now: State<any>): Node
+			return plugin_card(item, now, selected)
+		end, {
+			key = function(item: state.Item): string return `{device() or ""}/{item.id}` end,
+			w_full = true,
+			grid = true,
+			cols = 2,
+			gap = "$space.3",
+		}),
+	})
+end
+
+local function catalog_listing(selected: State<string?>): Node
+	return ui.presence(function(): string
+		local current = status_now()
+		if current == "offline" or current == "setup" or current == "away" then return current end
+		if #found:get() > 0 then return if tab:get() == "builtin" then "builtin" else "installed" end
+		if current ~= "ready" then return "loading" end
+		if query:get() ~= "" then return "no-results" end
+		return `empty:{tab:get()}`
+	end, function(which: string): Node
+		if which == "offline" then
+			return ds.Callout { tone = "warning", title = ui.t("plugins.page.offline_title"), body = ui.t("plugins.page.offline_body") }
+		elseif which == "setup" then
+			return ds.Callout { tone = "info", title = ui.t("plugins.page.setup_title"), body = ui.t("plugins.page.setup_body") }
+		elseif which == "away" then
+			return away_notice()
+		elseif which == "loading" then
+			return ui.column {
+				w_full = true,
+				gap = "$space.2",
+				Skeleton.Row { trail = 40 },
+				Skeleton.Row { title = 96, line = 280, trail = 40 },
+				Skeleton.Row { title = 120, line = 200, trail = 40 },
+			}
+		elseif which == "builtin" then
+			return ui.column {
+				w_full = true,
+				gap = "$space.4",
+				ui.text { ui.t("plugins.page.built_in_description"), text_size = "$font.size.sm", color = "$text.secondary", wrap = true },
+				builtin_group("development", "plugins.page.development_section", selected),
+				builtin_group("appearance", "plugins.page.appearance_section", selected),
+			}
+		elseif which == "installed" then
+			return ds.Settings.Group {
+				ds.Settings.Each(found, row, {
+					key = function(item: state.Item): string return `{device() or ""}/{item.id}` end,
+				}),
+			}
+		elseif which == "no-results" then
+			return ds.EmptyState {
+				icon = "search",
+				size = "sm",
+				title = ui.t("ds.settings.catalog.nothing_matches", { query = query }),
+				body = ui.t("ds.settings.catalog.try_another"),
+				action = { label = ui.t("ds.settings.catalog.clear_search"), on_click = function() query:set("") end },
+			}
+		elseif which == "empty:builtin" then
+			return ds.EmptyState { icon = "plug-circle", size = "sm", title = ui.t("plugins.page.no_built_in") }
+		end
+		return none(string.sub(which, 7))
+	end, { w_full = true })
+end
+
+local function tab_button(value: string, label: Message, results: () -> string): Node
+	return ui.button {
+		role = "tab",
+		label = label,
+		selected = function(): boolean return tab:get() == value end,
+		focusable = true,
+		cursor = "pointer",
+		h = 30,
+		px = "$space.3",
+		gap = "$space.2",
+		items = "center",
+		rounded = "$radius.full",
+		bg = function(): string return if tab:get() == value then "$hover" else "#00000000" end,
+		color = function(): string return if tab:get() == value then "$text.primary" else "$text.secondary" end,
+		hover = { bg = "$hover", color = "$text.primary" },
+		focus = { outline = "$zeron.focus.width", outline_color = "$zeron.focus.ring", outline_offset = -2 },
+		on_click = function() tab:set(value) end,
+		ui.text { label, text_size = "$font.size.sm", weight = "$font.weight.medium" },
+		ui.text { results, text_size = "$font.size.xs", color = "$text.tertiary", tabular = true },
+	}
+end
+
+local function add_menu(): Node
+	local open = add_open
+	local trigger = ds.Button {
+		id = "plugins-add",
+		tone = "secondary",
+		size = "sm",
+		label = ui.t("plugins.page.add"),
+		on_click = function() open:set(not open:peek()) end,
+		ui.row { gap = "$space.1", items = "center", ui.text { ui.t("plugins.page.add") }, ds.Icon { name = "alt-arrow-down", size = 14 } },
+	}
+	return ui.popover(Menu.panel {
+		open = open,
+		anchor = trigger,
+		placement = { side = "bottom", align = "end", offset = 6 },
+		w = 208,
+		label = ui.t("plugins.page.add"),
+		build = function(): Node
+			return ui.column {
+				w_full = true,
+				gap = "$space.1",
+				Menu.Row {
+					icon = "plug-circle",
+					role = "menuitem",
+					label = ui.t("plugins.page.install_plugin"),
+					on_click = function()
+						open:set(false)
+						installing:set(true)
+					end,
+				},
+				Menu.Row {
+					icon = "plus",
+					role = "menuitem",
+					label = ui.t("plugins.page.create_plugin"),
+					on_click = function()
+						open:set(false)
+						new_name:set("")
+						naming:set(true)
+					end,
+				},
+			}
+		end,
+	})
+end
+
+local function refresh_plugins()
+	local p: any = state.check_updates(device_now())
+	if p ~= nil then
+		p:after(function(_: any) end, function(err: any)
+			failed(ui.t("plugins.page.refresh_failed"))(err)
+		end)
+	end
+end
+
+local function catalog_view(selected: State<string?>): Node
+	return ds.Settings.Page {
+		title = ui.t("plugins.page.title"),
+		description = ui.t("plugins.page.description"),
+		trail = ui.row {
+			gap = "$space.2",
+			items = "center",
+			ds.IconButton {
+				icon = "refresh",
+				label = ui.t("plugins.page.refresh"),
+				tooltip_side = "bottom",
+				size = "md",
+				tone = "quiet",
+				on_click = refresh_plugins,
+			},
+			devices_page.picker(device, choose),
+			ui.show(function(): boolean return device() == nil end, ds.IconButton {
+				icon = "folder",
+				label = ui.t("plugins.page.open_folder"),
+				tone = "quiet",
+				on_click = function() state.open_folder(nil) end,
+			}),
+			add_menu(),
+		},
+		trail_top = true,
+		ui.column {
+			w_full = true,
+			gap = "$space.4",
+			ui.row {
+				w_full = true,
+				flex_wrap = true,
+				items = "center",
+				justify = "between",
+				gap = "$space.2",
+				ui.row {
+					role = "tablist",
+					label = ui.t("plugins.page.tabs"),
+					gap = "$space.1",
+					items = "center",
+					tab_button("installed", ui.t("plugins.page.installed"), count("installed")),
+					tab_button("builtin", ui.t("plugins.page.built_in_tab"), count("builtin")),
+					tab_button("yours", ui.t("plugins.page.personal_tab"), count("yours")),
+				},
+				SearchField { value = query, name = ui.t("plugins.page.search"), placeholder = ui.t("plugins.page.search"), shape = "pill", size = "sm", w = 224 },
+			},
+			catalog_listing(selected),
+		},
+	}
+end
+
+local function selected_plugin_view(id: string, selected: State<string?>): Node
+	local current = ui.computed(function(): any
+		for _, plugin in state.shown:get() do
+			if plugin.id == id then
+				return plugin
+			end
+		end
+		return nil
+	end)
+	local initial = current:get()
+	if initial == nil then
+		return ds.EmptyState { icon = "plug-circle", size = "sm", title = ui.t("plugins.page.plugin_missing") }
+	end
+	return ds.Settings.Page {
+		title = function(): string return (current:get() or initial).name end,
+		description = function(): string return words.about(current:get() or initial) end,
+		trail = ui.row {
+			gap = "$space.2",
+			items = "center",
+			ds.Button {
+				tone = "ghost",
+				size = "sm",
+				on_click = function() selected:set(nil) end,
+				ui.text { ui.t("plugins.page.all_plugins") },
+			},
+			Control { now = ui.computed(function(): any return current:get() or initial end), on = device_now() },
+		},
+		trail_top = true,
+		ds.Settings.Section {
+			title = ui.t("plugins.page.plugin_details"),
+			ds.Settings.Group {
+				ds.Settings.Row { label = ui.t("plugins.page.version"), value = function(): string return (current:get() or initial).version end, icon = "widget" },
+				ds.Settings.Row { label = ui.t("plugins.page.author_label"), value = function(): string return words.author(current:get() or initial) end, icon = "user-rounded" },
+				ds.Settings.Row {
+					label = ui.t("plugins.page.permissions_label"),
+					description = function(): string return words.grants(current:get() or initial) or words.about(current:get() or initial) end,
+					icon = "shield-check",
+				},
+				if device_now() == nil and plugin_settings.has(id) then ds.Settings.Row {
+					label = ui.t("plugins.page.plugin_settings"),
+					control = ds.Button { tone = "secondary", size = "sm", on_click = function() plugin_settings.open(id) end, ui.text { ui.t("plugins.page.open_settings") } },
+				} else nil,
+			},
+		},
+	}
+end
+
+local skills_cache = ui.state("plugins_skills_cache", { key = "", state = "idle", rows = {} :: { any } })
+
+local function load_skills(): { any }
+	local projects = sessions.projects:get()
+	local project = projects[1]
+	if not project then
+		return {}
+	end
+	local harness = "codex"
+	local ok_agents, agents_mod = pcall(require, "@account/agents")
+	if ok_agents and type(agents_mod) == "table" and agents_mod.now then
+		local now = agents_mod.now:get()
+		for _, a in now.list do
+			if a.enabled then
+				harness = a.id
+				break
+			end
+		end
+	end
+	local key = `{harness}|{project.device or "here"}|{project.id}`
+	local cur = skills_cache:peek()
+	if cur.key ~= key then
+		skills_cache:set({ key = key, state = "loading", rows = {} })
+		local ok, promise = pcall(ui.call, "chat.invocations", {
+			harness = harness,
+			target = { space = project.id, device = project.device },
+		})
+		if ok and promise and type(promise.after) == "function" then
+			promise:after(function(got: any)
+				local out: { any } = {}
+				if type(got) == "table" and type(got.rows) == "table" then
+					for _, row in got.rows do
+						if row.kind == "skill" then
+							table.insert(out, row)
+						end
+					end
+				end
+				skills_cache:set({ key = key, state = "ready", rows = out })
+			end, function()
+				skills_cache:set({ key = key, state = "ready", rows = {} })
+			end)
+		else
+			skills_cache:set({ key = key, state = "ready", rows = {} })
+		end
+	end
+	return skills_cache:get().rows
+end
+
+local function skills_view(): Node
+	local rows = load_skills()
+	if #rows == 0 then
+		return ds.Settings.Page {
+			title = ui.t("plugins.page.skills"),
+			description = ui.t("plugins.page.skills_description"),
+			ds.EmptyState {
+				icon = "magic-stick",
+				size = "sm",
+				title = ui.t("plugins.page.skills_empty_title"),
+				body = ui.t("plugins.page.skills_empty_body"),
+			},
+		}
+	end
+	local items: { Node } = {}
+	for _, r in rows do
+		table.insert(items, ds.Settings.Row {
+			label = r.label or r.name,
+			description = r.detail or "",
+			icon = "magic-stick",
+		})
+	end
+	return ds.Settings.Page {
+		title = ui.t("plugins.page.skills"),
+		description = ui.t("plugins.page.skills_description"),
+		ds.Settings.Section {
+			title = ui.t("plugins.page.skills"),
+			ds.Settings.Group(items),
+		},
+	}
+end
+
+-- Both entry points browse the device's installed, built-in and personal plugins.
+local function view(selected: State<string?>, customize: boolean): Node
 	-- Once a visit: another device shown is looked at again (its list as
 	-- it is now; it may have been away).
 	visits.once("plugins", function()
@@ -654,66 +1145,123 @@ function M.View(): Node
 		end
 		was_online = if id then online else nil
 	end)
-	return ds.Settings.Catalog {
-		title = ui.t("plugins.page.title"),
-		description = ui.t("plugins.page.description"),
-		trail = devices_page.picker(device, choose),
-		-- (At the top right, on the title's line, as Providers' is.)
-		trail_top = true,
-		search = { value = query, placeholder = ui.t("plugins.page.search") },
-		tabs = {
-			value = tab,
-			label = ui.t("plugins.page.tabs"),
-			options = {
-				{ value = "installed", label = ui.t("plugins.page.installed"), count = count("installed") },
-				{ value = "yours", label = ui.t("plugins.page.yours"), count = count("yours") },
-			},
-		},
-		-- (No New for now: your own plugins arrive by an agent or the
-		-- folder. Install… brings in someone else's, on the device shown.)
-		import = {
-			label = ui.t("plugins.page.install_more"),
-			on_click = function()
-				installing:set(true)
-			end,
-		},
-		status = function(): string
-			if device() then
-				if away() then
-					return "away"
+	ui.effect(function()
+		local id = selected:get()
+		if id then
+			local exists = false
+			for _, plugin in state.shown:get() do
+				if plugin.id == id then
+					exists = true
+					break
 				end
-				return if state.remote:get().state == "ready" then "ready" else "loading"
 			end
-			return state.now:get().state
-		end,
-		states = {
-			offline = function(): Node
-				return ds.Callout {
-					tone = "warning",
-					title = ui.t("plugins.page.offline_title"),
-					body = ui.t("plugins.page.offline_body"),
-				}
-			end,
-			-- (The account's setup isn't finished: plugins load once it is,
-			-- src/plugins `wait_for_setup`.)
-			setup = function(): Node
-				return ds.Callout {
-					tone = "info",
-					title = ui.t("plugins.page.setup_title"),
-					body = ui.t("plugins.page.setup_body"),
-				}
-			end,
-			away = away_notice,
-		},
-		found = found,
-		row = row,
-		-- (By device and id: another device's rows are its own.)
-		key = function(p: state.Item): string
-			return `{device() or ""}/{p.id}`
-		end,
-		none = none,
-		overlays = dialogs(),
+			local ready = if device() then state.remote:get().state == "ready" else state.now:get().state == "ready"
+			if not exists and ready then
+				selected:set(nil)
+			end
+		end
+	end)
+	return ui.column {
+		w_full = true,
+		max_w = ui.theme.get("zeron.settings.measure") :: number?,
+		grow = 1,
+		min_h = 0,
+		ui.presence(function(): string
+			if customize and sidebar_section:get() ~= "plugins" then
+				return sidebar_section:get()
+			end
+			local id = selected:get()
+			return if id then `plugin:{id}` else "plugins"
+		end, function(which: string): Node
+			if which == "skills" then
+				return skills_view()
+			elseif which == "mcp" then
+				return require("@app/screens/settings/mcp").view()
+			elseif string.sub(which, 1, 7) == "plugin:" then
+				return selected_plugin_view(string.sub(which, 8), selected)
+			end
+			return catalog_view(selected)
+		end, { w_full = true, grow = 1, min_h = 0 }),
+		table.unpack(dialogs()),
 	}
+end
+
+local CUSTOMIZE_TABS = {
+	{ key = "plugins", label = "plugins.page.title", icon = "plug-circle" },
+	{ key = "skills", label = "plugins.page.skills", icon = "magic-stick" },
+	{ key = "mcp", label = "settings.mcp.title", icon = "remote-server" },
+}
+
+function M.CustomizeTabs(): Node
+	local tabs: { [any]: any } = {
+		id = "customize-tabs",
+		role = "tablist",
+		w_full = true,
+		px = "$space.6",
+		pt = "$space.4",
+		pb = "$space.3",
+		gap = "$space.2",
+		items = "center",
+	}
+	for i, tab in CUSTOMIZE_TABS do
+		local key = tab.key
+		local function active(): boolean
+			return sidebar_section:get() == key
+		end
+		tabs[i] = ui.button {
+			id = `customize-tab-{key}`,
+			role = "tab",
+			selected = active,
+			cursor = "pointer",
+			px = "$space.3",
+			py = "$space.2",
+			rounded = "$radius.lg",
+			bg = function(): string
+				return if active() then "$zeron.selected.flat.bg" else "#00000000"
+			end,
+			hover = { bg = "$hover" },
+			active = { bg = "$pressed" },
+			on_click = function()
+				ui.batch(function()
+					sidebar_plugin:set(nil)
+					sidebar_section:set(key)
+				end)
+			end,
+			ui.row {
+				gap = "$space.2",
+				items = "center",
+				ds.Icon {
+					name = tab.icon,
+					size = 14,
+					color = function(): string
+						return if active() then "$text.primary" else "$text.secondary"
+					end,
+				},
+				ui.text {
+					ui.t(tab.label),
+					text_size = "$font.size.sm",
+					weight = "$font.weight.medium",
+					color = function(): string
+						return if active() then "$text.primary" else "$text.secondary"
+					end,
+				},
+			},
+		}
+	end
+	return ui.column {
+		w_full = true,
+		shrink = 0,
+		ui.row(tabs),
+		ui.div { w_full = true, h = 1, bg = "$border.subtle" },
+	}
+end
+
+function M.View(): Node
+	return view(settings_plugin, false)
+end
+
+function M.CustomizeView(): Node
+	return view(sidebar_plugin, true)
 end
 
 return M

@@ -3317,7 +3317,7 @@ async fn generated_image_is_materialized_before_publication_and_survives_reopen(
         store,
         DocHostConfig {
             device_id: "host".into(),
-            default_harness: HarnessId::Mock,
+            default_harness: Some(HarnessId::Mock),
             edge: None,
         },
     );

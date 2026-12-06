@@ -705,6 +705,33 @@ struct ReadChatImageChunkParams {
     offset: u64,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReadChatArtifactChunkParams {
+    chat_id: String,
+    message_id: String,
+    path: String,
+    #[serde(default)]
+    offset: u64,
+}
+
+fn message_shares_artifact(entry: &zeron_doc::SessionMessageEntry, path: &str) -> bool {
+    use zeron_doc::{MessagePart, MessageRole};
+    entry.parts.iter().any(|part| match (entry.role, part) {
+        (MessageRole::User, MessagePart::Text { text, .. }) => {
+            crate::uploads::attachment_lines_in(text).iter().any(|attached| attached == path)
+        }
+        (MessageRole::Assistant, MessagePart::Text { text, .. }) => {
+            zeron_proto::artifact_links::links(text).into_iter().any(|(url, _)| {
+                zeron_proto::artifact_links::file_path(&url).as_deref() == Some(path)
+            })
+        }
+        (MessageRole::User | MessageRole::Assistant, MessagePart::Image { path: shared, .. })
+        | (MessageRole::Assistant, MessagePart::Visual { path: shared, .. }) => shared == path,
+        _ => false,
+    })
+}
+
 const _: () = assert!(zeron_proto::VISUAL_MAX_BYTES == zeron_visual::MAX_SCRIPT_BYTES);
 const _: () = assert!(zeron_proto::VISUAL_MAX_ASSETS == zeron_visual::assets::MAX_ASSETS);
 const _: () = assert!(zeron_proto::VISUAL_MAX_ASSET_BYTES == zeron_visual::assets::MAX_ASSET_BYTES);
@@ -982,6 +1009,8 @@ pub struct EngineRpc {
     plugins: Option<crate::plugins::Plugins>,
     /// Managed external MCP servers (absent in bare test assemblies).
     mcp_servers: Option<std::sync::Arc<crate::mcp_servers::McpServers>>,
+    /// Project task pool host (absent in bare test assemblies).
+    project_tasks: Option<crate::project_tasks::ProjectTasksHost>,
     engine_info: EngineInfo,
 }
 
@@ -1045,6 +1074,7 @@ impl EngineRpc {
             viewport_focus: Default::default(),
             plugins: None,
             mcp_servers: None,
+            project_tasks: None,
             engine_info,
         }
     }
@@ -1061,6 +1091,15 @@ impl EngineRpc {
         mcp_servers: std::sync::Arc<crate::mcp_servers::McpServers>,
     ) -> Self {
         self.mcp_servers = Some(mcp_servers);
+        self
+    }
+
+    /// Attach the project task pool host.
+    pub fn with_project_tasks(
+        mut self,
+        project_tasks: crate::project_tasks::ProjectTasksHost,
+    ) -> Self {
+        self.project_tasks = Some(project_tasks);
         self
     }
 
@@ -1615,6 +1654,19 @@ impl EngineRpc {
             ));
         }
         Ok(space)
+    }
+
+    fn resolve_project_root_for(&self, project_id: &str) -> Option<std::path::PathBuf> {
+        let local_device = self.doc_host.device_id();
+        self.workspace
+            .read_spaces()
+            .ok()?
+            .into_iter()
+            .find(|s| {
+                s.device_id == local_device
+                    && (s.repository_id.as_deref() == Some(project_id) || s.id == project_id)
+            })
+            .map(|s| std::path::PathBuf::from(s.path))
     }
 
     /// Resolve a mention-search root from synced workspace rows. A client may
@@ -2818,6 +2870,8 @@ fn forwardable(method: &str) -> bool {
     matches!(
         method,
         methods::FORK_SIDE_CHAT
+            | methods::FORK_SIDE_CHAT_BEFORE
+            | methods::EDIT_PROMPT
             | methods::LIST_HARNESSES
             | methods::LIST_ACP_REGISTRY
             | methods::ADD_ACP_AGENT
@@ -2900,6 +2954,21 @@ fn forwardable(method: &str) -> bool {
             | methods::UPSERT_PROJECT_ACTION
             | methods::DELETE_PROJECT_ACTION
             | methods::RUN_PROJECT_ACTION
+            | methods::PROPOSE_SUBTASKS
+            | methods::CREATE_PROJECT_TASK
+            | methods::LIST_PROJECT_TASKS
+            | methods::WATCH_PROJECT_TASKS
+            | methods::UPDATE_PROJECT_TASK
+            | methods::APPROVE_SUBTASK_PROPOSAL
+            | methods::CANCEL_PROJECT_TASK
+            | methods::RESOLVE_TASK_CONFLICT
+            | methods::SELECT_TASK_ATTEMPT
+            | methods::GET_TASK_SETTINGS
+            | methods::SET_TASK_SETTINGS
+            | methods::SET_TASK_COMPLETION_RULE
+            | methods::SET_PROJECT_TASK_AUTO_QUEUE
+            | methods::GET_PROJECT_RULES
+            | methods::SET_PROJECT_RULES
             // Background processes run in the chat host's runtime.
             | methods::STOP_BACKGROUND_TASK
             | methods::READ_BACKGROUND_TASK_OUTPUT
@@ -2951,6 +3020,7 @@ fn forwardable(method: &str) -> bool {
             | methods::UPLOAD_COMMIT
             | methods::READ_ATTACHMENT_CHUNK
             | methods::READ_CHAT_IMAGE_CHUNK
+            | methods::READ_CHAT_ARTIFACT_CHUNK
             // A command's whole output lives in its host's run journal.
             | methods::READ_TOOL_OUTPUT
             // Updates report/apply on the device whose binary they concern.
@@ -3007,6 +3077,7 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_HARNESS_UPDATES
             | methods::WATCH_PLUGINS
             | methods::WATCH_MCP_SERVERS
+            | methods::WATCH_PROJECT_TASKS
     )
 }
 
@@ -3619,7 +3690,9 @@ impl EngineRpc {
                         harness: child
                             .config
                             .as_ref()
-                            .map_or_else(|| self.doc_host.harness_for(&child.id), |c| c.harness),
+                            .map(|c| c.harness)
+                            .or_else(|| self.doc_host.harness_for(&child.id))
+                            .ok_or_else(|| RpcError::Failed(crate::no_default_agent().to_string()))?,
                         model: child.config.as_ref().and_then(|c| c.model.clone()),
                         title: title.chars().take(120).collect(),
                         mode: p.mode.unwrap_or_default(),
@@ -4104,7 +4177,27 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "outcome": outcome }))
             }
-            methods::FORK_SIDE_CHAT => {
+            methods::EDIT_PROMPT => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct EditPromptParams {
+                    chat_id: String,
+                    message_id: String,
+                    original: String,
+                    replacement: String,
+                }
+                let p: EditPromptParams = parse_params(params)?;
+                if p.replacement.trim().is_empty() {
+                    return Err(RpcError::BadParams("A prompt cannot be empty".into()));
+                }
+                self.doc_host
+                    .edit_prompt(&p.chat_id, &p.message_id, &p.original, &p.replacement)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({}))
+            }
+            methods::FORK_SIDE_CHAT | methods::FORK_SIDE_CHAT_BEFORE => {
+                let editing = method == methods::FORK_SIDE_CHAT_BEFORE;
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]
                 struct ForkParams {
@@ -4115,6 +4208,7 @@ impl RpcService for EngineRpc {
                     /// side chat's parent so the copy lists as a sibling.
                     #[serde(default)]
                     parent_chat_id: Option<String>,
+                    before_message_id: Option<String>,
                 }
                 let p: ForkParams = parse_params(params)?;
                 let parent_chat_id = p
@@ -4133,32 +4227,47 @@ impl RpcService for EngineRpc {
                         "Fork must be created on the source device".into(),
                     ));
                 }
-                if let Some(existing) = self
-                    .workspace
-                    .chat(&p.chat_id)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?
-                {
-                    if existing.parent_chat_id.as_deref() == Some(parent_chat_id.as_str()) {
-                        return RpcReply::value(&existing);
+                let existing = self.workspace.chat(&p.chat_id).map_err(failed)?;
+                if let Some(existing) = &existing {
+                    if existing.parent_chat_id.as_deref() != Some(parent_chat_id.as_str()) {
+                        return Err(RpcError::Failed("Chat id already exists".into()));
                     }
-                    return Err(RpcError::Failed("Chat id already exists".into()));
+                    if !editing {
+                        return RpcReply::value(existing);
+                    }
                 }
                 let source_doc = self.doc_host.open(&p.source_chat_id).map_err(failed)?;
                 let entries = source_doc
                     .doc()
                     .read_entries()
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                let boundary = entries
-                    .iter()
-                    .rposition(|entry| {
-                        entry.role == zeron_doc::MessageRole::Assistant
-                            && entry.status == Some(zeron_doc::MessageStatus::Complete)
-                    })
-                    .ok_or_else(|| {
-                        RpcError::Failed(
-                            "Wait for a completed response before starting a side chat".into(),
-                        )
-                    })?;
+                let (prefix, original) = if editing {
+                    let boundary = entries.iter().position(|entry| {
+                        Some(entry.id.as_str()) == p.before_message_id.as_deref()
+                            && entry.role == zeron_doc::MessageRole::User
+                    }).ok_or_else(|| RpcError::Failed("The prompt no longer exists".into()))?;
+                    let original = entries[boundary].parts.iter().filter_map(|part| match part {
+                        zeron_doc::MessagePart::Text { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    }).collect::<Vec<_>>().join("\n\n");
+                    (&entries[..boundary], Some(original))
+                } else {
+                    let boundary = entries
+                        .iter()
+                        .rposition(|entry| {
+                            entry.role == zeron_doc::MessageRole::Assistant
+                                && entry.status == Some(zeron_doc::MessageStatus::Complete)
+                        })
+                        .ok_or_else(|| {
+                            RpcError::Failed(
+                                "Wait for a completed response before starting a side chat".into(),
+                            )
+                        })?;
+                    (&entries[..=boundary], None)
+                };
+                if let Some(existing) = existing {
+                    return RpcReply::value(&serde_json::json!({ "chat": existing, "original": original }));
+                }
                 let mut chat = source.clone();
                 chat.id = p.chat_id;
                 chat.parent_chat_id = Some(parent_chat_id);
@@ -4178,7 +4287,7 @@ impl RpcService for EngineRpc {
                     .doc()
                     .read_entries()
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                for entry in entries[..=boundary]
+                for entry in prefix
                     .iter()
                     .filter(|entry| !existing.iter().any(|e| e.id == entry.id))
                 {
@@ -4243,7 +4352,10 @@ impl RpcService for EngineRpc {
                 }
                 self.doc_host.persist_fork(&target).map_err(failed)?;
                 self.workspace.import_chat_row(&chat).map_err(failed)?;
-                RpcReply::value(&chat)
+                match original {
+                    Some(original) => RpcReply::value(&serde_json::json!({ "chat": chat, "original": original })),
+                    None => RpcReply::value(&chat),
+                }
             }
             methods::POST_NOTIFICATION => {
                 #[derive(serde::Deserialize)]
@@ -6121,6 +6233,353 @@ impl RpcService for EngineRpc {
                     .map_err(|err| RpcError::Failed(err.to_string()))?;
                 RpcReply::value(&run)
             }
+            methods::PROPOSE_SUBTASKS => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    project_id: String,
+                    origin_chat_id: String,
+                    #[serde(default)]
+                    origin_turn_id: Option<String>,
+                    #[serde(default)]
+                    title: Option<String>,
+                    tasks: Vec<crate::project_tasks::ProposedTaskInput>,
+                }
+                let p: Params = parse_params(params)?;
+                let host = self
+                    .project_tasks
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("project tasks not available".into()))?;
+                let root = self.resolve_project_root_for(&p.project_id);
+                let title_for_event = p.title.clone();
+                let (proposal_id, tasks) = host
+                    .propose_subtasks(
+                        &p.project_id,
+                        &p.origin_chat_id,
+                        p.origin_turn_id.as_deref(),
+                        p.tasks,
+                        root.as_deref(),
+                    )
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let task_ids: Vec<String> = tasks.iter().map(|t| t.id.clone()).collect();
+                let event = AgentEvent::SubtaskProposal {
+                    id: format!("sp:{proposal_id}"),
+                    proposal_id: proposal_id.clone(),
+                    project_id: p.project_id.clone(),
+                    task_ids: task_ids.clone(),
+                    title: title_for_event,
+                };
+                if !self.sessions.inject_event(&p.origin_chat_id, event) {
+                    host.record_subtask_proposal(
+                        &p.origin_chat_id,
+                        &p.project_id,
+                        &proposal_id,
+                        task_ids,
+                        p.title,
+                    );
+                }
+                RpcReply::value(&serde_json::json!({
+                    "proposalId": proposal_id,
+                    "tasks": tasks,
+                }))
+            }
+            methods::CREATE_PROJECT_TASK => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    project_id: String,
+                    #[serde(default)]
+                    origin_chat_id: Option<String>,
+                    task: crate::project_tasks::ProposedTaskInput,
+                }
+                let p: Params = parse_params(params)?;
+                let host = self
+                    .project_tasks
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("project tasks not available".into()))?;
+                let root = self.resolve_project_root_for(&p.project_id);
+                let task = host
+                    .create_manual_task(
+                        &p.project_id,
+                        p.origin_chat_id.as_deref(),
+                        p.task,
+                        root.as_deref(),
+                    )
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&task)
+            }
+            methods::LIST_PROJECT_TASKS => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    project_id: String,
+                }
+                let p: Params = parse_params(params)?;
+                let host = self
+                    .project_tasks
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("project tasks not available".into()))?;
+                let snap = host
+                    .snapshot(&p.project_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&snap)
+            }
+            methods::WATCH_PROJECT_TASKS => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    project_id: String,
+                }
+                let p: Params = parse_params(params)?;
+                let host = self
+                    .project_tasks
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("project tasks not available".into()))?;
+                let rx = host
+                    .watch_project(&p.project_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                Ok(RpcReply::Stream(watch_stream(rx)))
+            }
+            methods::UPDATE_PROJECT_TASK => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    project_id: String,
+                    task_id: String,
+                    patch: crate::project_tasks::ProjectTaskPatch,
+                }
+                let p: Params = parse_params(params)?;
+                let host = self
+                    .project_tasks
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("project tasks not available".into()))?;
+                let task = host
+                    .update_task(&p.project_id, &p.task_id, p.patch)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&task)
+            }
+            methods::APPROVE_SUBTASK_PROPOSAL => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    project_id: String,
+                    #[serde(default)]
+                    proposal_id: Option<String>,
+                    #[serde(default)]
+                    task_ids: Option<Vec<String>>,
+                    #[serde(default)]
+                    remember: bool,
+                }
+                let p: Params = parse_params(params)?;
+                let host = self
+                    .project_tasks
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("project tasks not available".into()))?;
+                if p.remember && matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. }) {
+                    return Err(RpcError::Failed("Project approval preferences require user action".into()));
+                }
+                let approved = host
+                    .approve_proposal(
+                        &p.project_id,
+                        p.proposal_id.as_deref(),
+                        p.task_ids.as_deref(),
+                    )
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let (settings, preference_error) = if p.remember && !approved.is_empty() {
+                    match host.set_automatic_queue(&p.project_id, true) {
+                        Ok(settings) => (Some(settings), None),
+                        Err(err) => (None, Some(err.to_string())),
+                    }
+                } else {
+                    (None, None)
+                };
+                RpcReply::value(&serde_json::json!({
+                    "approvedTaskIds": approved,
+                    "settings": settings,
+                    "preferenceError": preference_error,
+                }))
+            }
+            methods::CANCEL_PROJECT_TASK => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    project_id: String,
+                    task_id: String,
+                }
+                let p: Params = parse_params(params)?;
+                let host = self
+                    .project_tasks
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("project tasks not available".into()))?;
+                let task = host
+                    .cancel_task(&p.project_id, &p.task_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&task)
+            }
+            methods::RESOLVE_TASK_CONFLICT => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    project_id: String,
+                    conflict_id: String,
+                    chosen_option_id: String,
+                    #[serde(default)]
+                    note: Option<String>,
+                }
+                let p: Params = parse_params(params)?;
+                let host = self
+                    .project_tasks
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("project tasks not available".into()))?;
+                let conflict = host
+                    .resolve_conflict(
+                        &p.project_id,
+                        &p.conflict_id,
+                        &p.chosen_option_id,
+                        p.note,
+                    )
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&conflict)
+            }
+            methods::SELECT_TASK_ATTEMPT => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    project_id: String,
+                    task_id: String,
+                    attempt_id: String,
+                }
+                let p: Params = parse_params(params)?;
+                let host = self
+                    .project_tasks
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("project tasks not available".into()))?;
+                let task = host
+                    .select_attempt(&p.project_id, &p.task_id, &p.attempt_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&task)
+            }
+            methods::GET_TASK_SETTINGS => {
+                let host = self
+                    .project_tasks
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("project tasks not available".into()))?;
+                RpcReply::value(&host.settings())
+            }
+            methods::SET_PROJECT_TASK_AUTO_QUEUE => {
+                if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. }) {
+                    return Err(RpcError::Failed("Project approval preferences require user action".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    project_id: String,
+                    enabled: bool,
+                }
+                let p: Params = parse_params(params)?;
+                let host = self
+                    .project_tasks
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("project tasks not available".into()))?;
+                let saved = host
+                    .set_automatic_queue(&p.project_id, p.enabled)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&saved)
+            }
+            methods::SET_TASK_COMPLETION_RULE => {
+                if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. }) {
+                    return Err(RpcError::Failed("Completion rule editing requires user action".into()));
+                }
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    project_id: Option<String>,
+                    copy_from_project_id: Option<String>,
+                    #[serde(default)]
+                    id: String,
+                    rule: Option<zeron_proto::CompletionRule>,
+                }
+                let p: Params = parse_params(params)?;
+                if p.copy_from_project_id.is_none() && (p.id.trim().is_empty()
+                    || p.rule.as_ref().is_some_and(|rule| rule.name.trim().is_empty() || rule.instructions.trim().is_empty()))
+                {
+                    return Err(RpcError::Failed("A completion rule needs an ID, name and instructions".into()));
+                }
+                let host = self.project_tasks.as_ref()
+                    .ok_or_else(|| RpcError::Failed("project tasks not available".into()))?;
+                let saved = host.update_completion_rules(
+                    p.project_id.as_deref(), p.copy_from_project_id.as_deref(), &p.id, p.rule,
+                ).map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&saved)
+            }
+            methods::SET_TASK_SETTINGS => {
+                let settings: zeron_proto::TaskSettings = parse_params(params)?;
+                let host = self
+                    .project_tasks
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("project tasks not available".into()))?;
+                let saved = if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. }) {
+                    fn merge_agent_instructions(
+                        dst: &mut zeron_proto::TaskRoleSettings,
+                        src: &zeron_proto::TaskRoleSettings,
+                    ) {
+                        dst.orchestrator.instructions = src.orchestrator.instructions.clone();
+                        dst.orchestrator.merge_rules = src.orchestrator.merge_rules.clone();
+                        dst.implementer.instructions = src.implementer.instructions.clone();
+                        dst.implementer.domain_instructions =
+                            src.implementer.domain_instructions.clone();
+                        dst.implementer.output_rules = src.implementer.output_rules.clone();
+                        dst.completion_rules = src.completion_rules.clone();
+                        dst.reviewer.global_instructions = src.reviewer.global_instructions.clone();
+                        dst.reviewer.domain_instructions = src.reviewer.domain_instructions.clone();
+                    }
+                    let mut merged = host.settings();
+                    merge_agent_instructions(&mut merged.global, &settings.global);
+                    for (project_id, incoming_role) in &settings.per_project {
+                        let base = merged.global.clone();
+                        let entry = merged.per_project.entry(project_id.clone()).or_insert(base);
+                        merge_agent_instructions(entry, incoming_role);
+                    }
+                    host.set_settings(merged)
+                } else {
+                    host.set_model_settings(settings)
+                }.map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&saved)
+            }
+            methods::GET_PROJECT_RULES => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    project_id: String,
+                }
+                let p: Params = parse_params(params)?;
+                let host = self
+                    .project_tasks
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("project tasks not available".into()))?;
+                let root = self.resolve_project_root_for(&p.project_id);
+                let rules = host
+                    .get_rules(&p.project_id, root.as_deref())
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&rules)
+            }
+            methods::SET_PROJECT_RULES => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    project_id: String,
+                    rules: zeron_proto::ProjectRules,
+                }
+                let p: Params = parse_params(params)?;
+                let host = self
+                    .project_tasks
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("project tasks not available".into()))?;
+                let saved = host
+                    .set_rules(&p.project_id, p.rules)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&saved)
+            }
             methods::OPEN_TERMINAL => {
                 let p: OpenTerminalParams = parse_params(params)?;
                 // Prefer an explicit real path (new-chat canvas has no row
@@ -6437,6 +6896,25 @@ impl RpcService for EngineRpc {
                 let root = self.chat_image_root(&p.chat_id)?;
                 let chunk = tokio::task::spawn_blocking(move || {
                     crate::uploads::read_chat_image_chunk(&p.path, p.offset, &root)
+                })
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?
+                .map_err(|e| RpcError::BadParams(e.to_string()))?;
+                RpcReply::value(&chunk)
+            }
+            methods::READ_CHAT_ARTIFACT_CHUNK => {
+                let p: ReadChatArtifactChunkParams = parse_params(params)?;
+                let root = self.chat_image_root(&p.chat_id)?;
+                let doc = self.doc_host.open_local(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let transcript = doc.watch_messages();
+                if !transcript.borrow().entries.iter().any(|entry| {
+                    entry.id == p.message_id && message_shares_artifact(entry, &p.path)
+                }) {
+                    return Err(RpcError::BadParams("Artifact was not shared in this message".into()));
+                }
+                let chunk = tokio::task::spawn_blocking(move || {
+                    crate::uploads::read_chat_artifact_chunk(&p.path, p.offset, &root)
                 })
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?
@@ -7108,7 +7586,7 @@ mod tests {
         let store = Arc::new(zeron_sync::DocsStore::open(dir.path()).unwrap());
         let host = DocHost::new(
             store,
-            DocHostConfig { device_id: "viewer".into(), default_harness: zeron_proto::HarnessId::Mock, edge: None },
+            DocHostConfig { device_id: "viewer".into(), default_harness: Some(zeron_proto::HarnessId::Mock), edge: None },
         );
         let handle = host.open("kept").unwrap();
         for i in 0..300 {
@@ -7159,7 +7637,7 @@ mod tests {
             store,
             DocHostConfig {
                 device_id: "viewer".into(),
-                default_harness: zeron_proto::HarnessId::Mock,
+                default_harness: Some(zeron_proto::HarnessId::Mock),
                 edge: None,
             },
         );
@@ -7606,7 +8084,7 @@ mod context_usage_tests {
             store.clone(),
             DocHostConfig {
                 device_id: "viewer".into(),
-                default_harness: zeron_proto::HarnessId::Mock,
+                default_harness: Some(zeron_proto::HarnessId::Mock),
                 edge: None,
             },
         );
@@ -7730,7 +8208,7 @@ mod context_usage_tests {
             store.clone(),
             DocHostConfig {
                 device_id: "host".into(),
-                default_harness: zeron_proto::HarnessId::Mock,
+                default_harness: Some(zeron_proto::HarnessId::Mock),
                 edge: None,
             },
         );
@@ -7808,7 +8286,7 @@ mod context_usage_tests {
             store.clone(),
             DocHostConfig {
                 device_id: "viewer".into(),
-                default_harness: zeron_proto::HarnessId::Mock,
+                default_harness: Some(zeron_proto::HarnessId::Mock),
                 edge: None,
             },
         );
@@ -7900,7 +8378,7 @@ mod context_usage_tests {
             store.clone(),
             DocHostConfig {
                 device_id: "viewer".into(),
-                default_harness: zeron_proto::HarnessId::Mock,
+                default_harness: Some(zeron_proto::HarnessId::Mock),
                 edge: None,
             },
         );
@@ -7955,7 +8433,7 @@ mod context_usage_tests {
             store.clone(),
             DocHostConfig {
                 device_id: "viewer".into(),
-                default_harness: zeron_proto::HarnessId::Mock,
+                default_harness: Some(zeron_proto::HarnessId::Mock),
                 edge: None,
             },
         );
@@ -8160,7 +8638,7 @@ mod cold_open_tests {
             store.clone(),
             DocHostConfig {
                 device_id: "viewer".into(),
-                default_harness: zeron_proto::HarnessId::Mock,
+                default_harness: Some(zeron_proto::HarnessId::Mock),
                 edge: None,
             },
         )

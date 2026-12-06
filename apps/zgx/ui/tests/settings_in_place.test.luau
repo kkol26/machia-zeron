@@ -65,7 +65,9 @@ end)
 
 test("the search finds a page and a setting, and opens the setting's page at it", function()
 	local app = open()
-	app:type(`{NAV} >> #settings-search`, "task completed")
+	app:click(`{NAV} >> #settings-sidebar-search`)
+	app:frames(10)
+	app:type(`{NAV} >> role:textbox "Search settings"`, "task completed")
 	app:frames(10)
 	-- The results stand in the pages' place.
 	expect(app:has(`{NAV} >> "General"`)).to_be(false)
@@ -76,14 +78,14 @@ test("the search finds a page and a setting, and opens the setting's page at it"
 	expect(app:state("shell_route_path")).to_be("/settings/notifications")
 	expect(app:state("settings_search_lit")).to_be("sound_done")
 	-- A word that misses nothing else finds the page itself.
-	app:fill(`{NAV} >> "Search settings"`, "members")
+	app:fill(`{NAV} >> role:textbox "Search settings"`, "members")
 	app:frames(10)
 	expect(app:has(`#settings-search-results >> "Members"`)).to_be(true)
-	app:fill(`{NAV} >> "Search settings"`, "zzzz")
+	app:fill(`{NAV} >> role:textbox "Search settings"`, "zzzz")
 	app:frames(10)
 	expect(app:has(`#settings-search-results >> "No settings match."`)).to_be(true)
 	-- Cleared, the pages come back.
-	app:fill(`{NAV} >> "Search settings"`, "")
+	app:fill(`{NAV} >> role:textbox "Search settings"`, "")
 	app:frames(10)
 	expect(app:has(`{NAV} >> "General"`)).to_be(true)
 end)

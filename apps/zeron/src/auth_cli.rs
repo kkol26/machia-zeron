@@ -252,7 +252,7 @@ mod tests {
             edge_url: "http://127.0.0.1:1".into(),
             edge_token: None,
             ipc_port: 0,
-            default_harness: HarnessId::Mock,
+            default_harness: Some(HarnessId::Mock),
             org_id: None,
             workos_client_id: Some("client_test".into()),
         }

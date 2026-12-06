@@ -12,6 +12,7 @@
 -- title that is the whole query first of all.
 
 local ds = require("@ds")
+local SidebarHeader = require("@ds/sidebar_header")
 local route = require("@app/screens/shell/route")
 
 local M = {}
@@ -75,6 +76,7 @@ function M.unindex(page: string)
 	M.revision:set(M.revision:peek() + 1)
 end
 
+M.shown = ui.state("settings_search_open", false)
 M.query = ui.state("settings_search_query", "")
 -- The hit the keys are on, from 1.
 M.at = ui.state("settings_search_at", 1)
@@ -424,16 +426,45 @@ function M.Field(): Node
 			color = "$text.tertiary",
 		}),
 	}
+	local function show_field(): boolean
+		return M.shown:get() or M.query:get() ~= ""
+	end
 	return ui.column {
 		id = "settings-search",
 		w_full = true,
 		gap = "$space.2",
-		pb = "$space.2",
-		ui.div { ref = field_ref, w_full = true, field },
+		SidebarHeader {
+			id = "settings-sidebar-heading",
+			title = ui.t("settings.shell.heading"),
+			action = ds.IconButton {
+				id = "settings-sidebar-search",
+				icon = "search",
+				label = ui.t("settings.search.placeholder"),
+				size = "sm",
+				lit = show_field,
+				on_click = M.toggle,
+			},
+		},
+		ui.show(show_field, ui.div { ref = field_ref, w_full = true, pb = "$space.2", field }),
 		ui.show(function()
 			return M.query:get() ~= ""
 		end, results),
 	}
+end
+
+function M.toggle()
+	local next_open = not (M.shown:peek() or M.query:peek() ~= "")
+	M.shown:set(next_open)
+	if next_open then
+		ui.after(0, function()
+			local el = field_ref:peek()
+			if el then
+				el:focus()
+			end
+		end)
+	else
+		M.query:set("")
+	end
 end
 
 -- ⌘F on the settings page: into its search. The shell's "Find" command
@@ -443,8 +474,20 @@ function M.focus(): boolean
 	if route.current:peek().name ~= "settings" then
 		return false
 	end
+	if not M.shown:peek() then
+		M.shown:set(true)
+	end
 	local el = field_ref:peek()
-	return el ~= nil and el:focus() == true
+	if el and el:focus() == true then
+		return true
+	end
+	ui.after(0, function()
+		local mounted = field_ref:peek()
+		if mounted then
+			mounted:focus()
+		end
+	end)
+	return true
 end
 
 return M

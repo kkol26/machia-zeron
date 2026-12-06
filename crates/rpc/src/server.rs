@@ -282,6 +282,15 @@ impl RpcService for AgentGuard {
                 "{method} acts on the calling chat only"
             )));
         }
+        if self.pinned
+            && method == crate::methods::PROPOSE_SUBTASKS
+            && params.get("originChatId").and_then(serde_json::Value::as_str) != self.chat.as_deref()
+        {
+            tracing::warn!(method, chat = ?self.chat, "rpc: refused an agent's proposal for another chat");
+            return Err(RpcError::Failed(format!(
+                "{method} acts on the calling chat only"
+            )));
+        }
         let caller = crate::Caller::Agent { chat: self.chat.clone() };
         crate::with_caller(caller, self.inner.handle(method, params)).await
     }
@@ -486,5 +495,43 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert_eq!(seen(&recorder, "a"), (0..50).collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn pinned_agent_guard_allows_propose_subtasks_only_for_its_own_origin_chat() {
+        struct EchoOk;
+        #[async_trait::async_trait]
+        impl RpcService for EchoOk {
+            async fn handle(&self, _method: &str, params: serde_json::Value) -> Result<crate::RpcReply, RpcError> {
+                crate::RpcReply::value(&params)
+            }
+        }
+
+        let svc = agent_service(Arc::new(EchoOk), "chat-own".into());
+        let ok = svc
+            .handle(
+                crate::methods::PROPOSE_SUBTASKS,
+                serde_json::json!({ "projectId": "p1", "originChatId": "chat-own", "tasks": [] }),
+            )
+            .await;
+        if let Err(err) = ok {
+            panic!("matching originChatId should succeed: {err}");
+        }
+
+        let wrong_chat = svc
+            .handle(
+                crate::methods::PROPOSE_SUBTASKS,
+                serde_json::json!({ "projectId": "p1", "originChatId": "chat-other", "tasks": [] }),
+            )
+            .await;
+        assert!(wrong_chat.is_err(), "mismatched originChatId must be rejected");
+
+        let missing_chat = svc
+            .handle(
+                crate::methods::PROPOSE_SUBTASKS,
+                serde_json::json!({ "projectId": "p1", "tasks": [] }),
+            )
+            .await;
+        assert!(missing_chat.is_err(), "missing originChatId must be rejected");
     }
 }

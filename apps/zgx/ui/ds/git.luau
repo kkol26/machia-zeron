@@ -17,7 +17,8 @@
 -- two widths, the window's and a side pane's (`narrow`): Zeron's right pane
 -- is 360 at its narrowest (settings.rs RIGHT_PANE_MIN), and the narrow
 -- layout holds there: the header stacks, the tabs' badges drop under them,
--- the diff keeps one column of line numbers.
+-- the diff keeps one column of line numbers. Split panes can be narrower,
+-- so the title gets a line of its own and the tabs become a selector.
 
 local Badge = require("@self/badge")
 local material = require("@self/material")
@@ -138,8 +139,18 @@ function M.header(pr: Header, narrow: boolean?): Node
 	-- The first line: the title, its state and number right after it, and
 	-- the actions at the far end. (As a list with no hole: a header with no
 	-- actions has none.)
-	local first: { any } = { w_full = true, gap = "$space.3", items = "center" }
-	table.insert(first, Text { pr.title, style = "heading", wrap = true, heading = 1, shrink = 1, min_w = 0 })
+	local head = ui.ref()
+	local function compact(): boolean
+		local w = head.width or 0
+		return narrow == true and w > 0 and w < 280
+	end
+	local first: { any } = {
+		ref = head, w_full = true, gap = "$space.3", items = "center", flex_wrap = compact,
+	}
+	table.insert(first, Text {
+		pr.title, style = "heading", wrap = true, heading = 1, shrink = 1, min_w = 0,
+		w_full = compact,
+	})
 	table.insert(first, Badge.PullRequest { state = pr.state :: any, number = pr.number, size = "md" })
 	table.insert(first, ui.div { grow = 1 })
 	if pr.actions then
@@ -175,10 +186,31 @@ export type TabsProps = {
 function M.tabs(o: TabsProps): Node
 	local trail = if #o.badges > 0 then ui.row { gap = "$space.2", items = "center", flex_wrap = true, table.unpack(o.badges) } else nil
 	if o.narrow then
+		local lane = ui.ref()
+		local function compact(): boolean
+			local w = lane.width or 0
+			return w > 0 and w < 280
+		end
+		local function options(): { any }
+			local rows: { any } = {}
+			for _, option in o.options do
+				local count = control.value(option.count)
+				local label = control.text(option.label) or ""
+				table.insert(rows, {
+					value = option.value, icon = option.icon, disabled = option.disabled,
+					label = if count ~= nil then `{label} ({count})` else label,
+				})
+			end
+			return rows
+		end
 		return ui.column {
+			ref = lane,
 			w_full = true,
 			gap = "$space.3",
-			Tabs { value = o.value, label = locale.t("ds.git.pull_request") :: any, options = o.options, inset = o.inset },
+			ui.show(compact, ui.div {
+				w_full = true, px = o.inset,
+				Select { value = o.value, name = locale.t("ds.git.pull_request") :: any, options = options, size = "sm", w_full = true },
+			}, Tabs { value = o.value, label = locale.t("ds.git.pull_request") :: any, options = o.options, inset = o.inset }),
 			if trail then ui.div { w_full = true, pl = o.trail_inset, trail } else nil,
 		}
 	end

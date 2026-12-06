@@ -574,9 +574,6 @@ test("project files added to the chat are chips, sent where they are", function(
 	expect(calls).to_contain("att:/tmp/atlas/docs/notes.md|host")
 end)
 
--- The model picker opens folded on the chosen model's reasoning, the list
--- (its tabs, its search) a press away; Escape folds it back, then closes
--- it (Zeron's compact picker, the only one).
 local function searching(app: any): boolean
 	for line in app:tree():gmatch("[^\n]+") do
 		if line:find('textbox "Search', 1, true) and not line:find(" hidden", 1, true) then
@@ -594,25 +591,48 @@ local function listed(app: any): boolean
 	return false
 end
 
-test("the model picker opens folded, the list a press away", function()
+test("the composer model picker stays expanded above its trigger after a pick", function()
 	local app = mount("chat_fixture.luau")
-	app:resize(900, 700)
-	open(app, "s2")
-	app:click('role:button "Model"')
-	settle(app)
-	expect(listed(app)).to_be(true)
-	expect(searching(app)).to_be(false)
-	-- A press on the chosen model (the layer over its one row) opens it out.
-	app:click(".folded")
+	app:resize(1000, 800)
+	app:command("catalog_grows")
+	open(app, "home")
+	local trigger = 'role:button "Model"'
+	local function above_trigger()
+		local function bounds(selector: string): (number, number)
+			local line = app:tree(selector):match("[^\n]+") or ""
+			local y, h = line:match(" %-?[%d%.]+,(%-?[%d%.]+) [%d%.]+x([%d%.]+)")
+			return assert(tonumber(y)), assert(tonumber(h))
+		end
+		local y, h = bounds(".dropdown-panel")
+		local trigger_y = bounds(trigger)
+		expect(y + h <= trigger_y).to_be(true)
+		return h
+	end
+	app:click(trigger)
 	settle(app)
 	expect(searching(app)).to_be(true)
-	app:key("Escape")
+	local height = above_trigger()
+	app:click('role:tab "Codex"')
 	settle(app)
-	expect(listed(app)).to_be(true)
-	expect(searching(app)).to_be(false)
+	expect(above_trigger()).to_be(height)
+	app:fill('role:textbox "Search"', "no-matching-model")
+	settle(app)
+	expect(above_trigger()).to_be(height)
+	app:fill('role:textbox "Search"', "")
+	settle(app)
+	app:click('role:option ~"GPT-5.5"')
+	settle(app)
+	expect(searching(app)).to_be(true)
+	expect(app:has('role:option ~"GPT-5.5"')).to_be(true)
+	above_trigger()
 	app:key("Escape")
 	settle(app)
 	expect(listed(app)).to_be(false)
+	app:click(trigger)
+	settle(app)
+	expect(searching(app)).to_be(true)
+	expect(app:has('role:option ~"GPT-5.5"')).to_be(true)
+	above_trigger()
 end)
 
 -- A model's options (Devin Fusion's lead and sidekick) are rows under it in
@@ -679,7 +699,6 @@ test("the model picker opens from a shortcut", function()
 	open(app, "s2")
 	local function listed(): boolean
 		for line in app:tree():gmatch("[^\n]+") do
-			-- (Its panel: folded on the reasoning, it lists nothing yet.)
 			if line:find(" dialog ", 1, true) and not line:find(" hidden", 1, true) then
 				return true
 			end

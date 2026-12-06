@@ -370,6 +370,7 @@ struct Inner {
     /// absent in bare tests), and whether they do so in the background.
     delegations: OnceLock<crate::delegation::Delegations>,
     async_delegation: OnceLock<Arc<crate::orchestration::AsyncDelegation>>,
+    project_tasks: OnceLock<crate::project_tasks::ProjectTasksHost>,
     /// Ends held back while a chat waits on what it delegated: the marker and
     /// outcome its turn would have marked, and when it ended. A turn starting
     /// supersedes one; the last result reaching nobody releases it.
@@ -525,6 +526,10 @@ pub struct SessionsEngine {
 }
 
 impl SessionsEngine {
+    pub(crate) fn first_available_harness(&self) -> Option<HarnessId> {
+        self.inner.registry.first_available()
+    }
+
     pub fn new(
         device_id: String,
         journal: Arc<RunJournal>,
@@ -575,6 +580,7 @@ impl SessionsEngine {
                 warm_leases: Mutex::new(None),
                 delegations: OnceLock::new(),
                 async_delegation: OnceLock::new(),
+                project_tasks: OnceLock::new(),
                 held_ends: Mutex::new(HashMap::new()),
                 resuming: Mutex::default(),
                 runtime_waits: Mutex::new(HashMap::new()),
@@ -596,6 +602,10 @@ impl SessionsEngine {
 
     pub(crate) fn set_async_delegation(&self, setting: Arc<crate::orchestration::AsyncDelegation>) {
         let _ = self.inner.async_delegation.set(setting);
+    }
+
+    pub fn set_project_tasks(&self, tasks: crate::project_tasks::ProjectTasksHost) {
+        let _ = self.inner.project_tasks.set(tasks);
     }
 
     pub fn async_delegation(&self) -> Arc<crate::orchestration::AsyncDelegation> {
@@ -1467,6 +1477,8 @@ impl SessionsEngine {
                 bootstrap =
                     self.warm_fork_history(chat_id, harness_id, &request.prompt, &history_sent);
                 let delivered = bootstrap.as_deref().unwrap_or(&request.prompt);
+                let orchestrator_delivered = self.inner.project_orchestrator_prompt(chat_id, delivered);
+                let delivered = orchestrator_delivered.as_deref().unwrap_or(delivered);
                 // Warm dispatch uses the same mailbox as explicit steering.
                 // Register acceptance before a fast boundary can retire it.
                 let message = SteerMessage {
@@ -2759,7 +2771,7 @@ impl SessionsEngine {
                 })
             })?;
         request.prompt = prompt.to_owned();
-        let harness_id = host.harness_for_request(chat_id, &request);
+        let harness_id = host.harness_for_request(chat_id, &request)?;
         Some((request, harness_id))
     }
 
@@ -3546,6 +3558,80 @@ impl Inner {
             Some(chat) if chat.parent_chat_id.is_some() => zeron_mcp::Delegation::Off,
             _ => zeron_mcp::Delegation::Parent,
         }
+    }
+
+    /// Wrap wire prompts sent to a Project Orchestrator chat with its role,
+    /// `propose_subtasks` task-pool instructions, and effective rules so it
+    /// farms tasks out onto the project Kanban board rather than editing files
+    /// directly or spawning raw `create_chat` subagents.
+    fn project_orchestrator_prompt(&self, chat_id: &str, prompt: &str) -> Option<String> {
+        if prompt.trim().is_empty() {
+            return None;
+        }
+        let workspace = self.workspace();
+        let chat = workspace
+            .as_ref()
+            .and_then(|ws| ws.chat(chat_id).ok().flatten());
+        let is_project_orchestrator = chat_id.starts_with("project-orchestrator-")
+            || chat.as_ref().and_then(|c| c.title.as_deref()) == Some("Project Orchestrator");
+        if !is_project_orchestrator {
+            return None;
+        }
+        let project_id = chat
+            .as_ref()
+            .and_then(|c| c.space_id.as_deref())
+            .and_then(|sid| workspace.as_ref()?.space(sid).ok().flatten())
+            .map(|sp| sp.repository_id.unwrap_or(sp.id))
+            .or_else(|| {
+                chat_id
+                    .strip_prefix("project-orchestrator-")
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "default".to_owned());
+        let role = self
+            .project_tasks
+            .get()
+            .map(|h| h.effective_settings(&project_id))
+            .unwrap_or_default();
+        let merge_rules = role.completion_rule_text(zeron_proto::CompletionRuleTarget::Merge);
+        let merge_guidance = if merge_rules.trim().is_empty() {
+            String::new()
+        } else {
+            format!("Merge rules:\n{merge_rules}\n")
+        };
+        let slant_guidance = if role.slant_guidance.is_empty() {
+            String::new()
+        } else {
+            let choices = role.slant_guidance.iter()
+                .map(|(name, instructions)| format!("- {name}: {instructions}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!(
+                "Use the exact slant name as the task domain when its guidance applies. \
+                 Use the general domain when no slant applies.\n{choices}\n"
+            )
+        };
+        Some(format!(
+            "<project_orchestrator_context project_id=\"{project_id}\">\n\
+             You are the **Project Orchestrator** for project `{project_id}`.\n\
+             Always decompose and farm out implementation work by calling the Zeron MCP tool \
+             `propose_subtasks` — NEVER spawn raw `create_chat` / `create_chats` subagents and \
+             NEVER edit files directly to perform the requested feature/fix yourself.\n\
+             Calling `propose_subtasks` creates `Proposed` entries in the project task pool and \
+             renders an inline `Proposed subtasks` card directly in this chat so the user can \
+             review the slant-specific SDLC stages, customize their models, and click \"Approve and queue\" \
+             to dispatch them onto the Kanban Taskboard. Leave model assignments unset unless the user \
+             specifically requests a model, so the project settings supply them.\n\
+             Use `list_project_tasks` and `get_project_task` to monitor existing tasks and conflicts, \
+             and `get_task_instructions` / `update_task_instructions` when the user asks to view or \
+             change orchestration rules.\n\
+             Orchestrator instructions: {orch_inst}\n\
+             {slant_guidance}{merge_guidance}\
+             </project_orchestrator_context>\n\n\
+             {prompt}",
+            orch_inst = role.orchestrator.instructions,
+        ))
     }
 
     /// [`SessionsEngine::ipc_port_ready`].
@@ -4486,6 +4572,7 @@ fn turn_tail(events: impl Iterator<Item = AgentEvent>, closed: bool) -> TurnTail
             | AgentEvent::ToolResult { .. }
             | AgentEvent::GeneratedImage { .. }
             | AgentEvent::Visual { .. }
+            | AgentEvent::SubtaskProposal { .. }
             | AgentEvent::AssistantMessageCompleted { .. }
             | AgentEvent::Steered { .. } => tail.reached_provider = true,
             _ => {}
@@ -4508,7 +4595,9 @@ fn answered_in(entries: &[SessionMessageEntry], user_id: &str) -> bool {
                     MessagePart::Text { text, .. } | MessagePart::Reasoning { text, .. } => {
                         !text.trim().is_empty()
                     }
-                    MessagePart::Tool { .. } | MessagePart::Input { .. } => true,
+                    MessagePart::Tool { .. }
+                    | MessagePart::Input { .. }
+                    | MessagePart::SubtaskProposal { .. } => true,
                     _ => false,
                 })
         })
@@ -5014,7 +5103,9 @@ fn cursor_unstarted_history(
                         MessagePart::Text { text, .. } | MessagePart::Reasoning { text, .. } => {
                             !text.is_empty()
                         }
-                        MessagePart::Tool { .. } | MessagePart::Input { .. } => true,
+                        MessagePart::Tool { .. }
+                    | MessagePart::Input { .. }
+                    | MessagePart::SubtaskProposal { .. } => true,
                         _ => false,
                     })
             })
@@ -5416,6 +5507,9 @@ async fn drive_run(
                     listener(&chat_id, &request.cwd);
                 }
                 let mut wire_request = request;
+                if let Some(wrapped) = inner.project_orchestrator_prompt(&chat_id, &wire_request.prompt) {
+                    wire_request.prompt = wrapped;
+                }
                 if !matches!(harness_id, HarnessId::Cursor | HarnessId::Opencode) {
                     wire_request.prompt =
                         zeron_proto::invocation::harness_prompt(&wire_request.prompt, harness_id);
@@ -8034,7 +8128,7 @@ mod tests {
             store,
             crate::doc_host::DocHostConfig {
                 device_id: "dev-test".into(),
-                default_harness: HarnessId::Mock,
+                default_harness: Some(HarnessId::Mock),
                 edge: None,
             },
         );
@@ -8824,5 +8918,53 @@ mod tests {
         let start = Instant::now();
         sessions.ipc_port_ready(limit).await;
         assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn project_orchestrator_prompt_wraps_orchestrator_chats_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(temp.path()).unwrap(),
+            Arc::new(crate::HarnessRegistry::new()),
+            HarnessId::Codex,
+            None,
+        )
+        .unwrap();
+        core.workspace
+            .create_chat(
+                "project-orchestrator-proj-abc",
+                None,
+                Some(&core.device_id),
+                None,
+                None,
+            )
+            .unwrap();
+        core.workspace
+            .create_chat("normal-chat-1", None, Some(&core.device_id), None, None)
+            .unwrap();
+
+        let wrapped = core
+            .sessions
+            .inner
+            .project_orchestrator_prompt("project-orchestrator-proj-abc", "Build auth")
+            .expect("orchestrator chat should receive task-pool context");
+        assert!(wrapped.contains("propose_subtasks"), "{wrapped}");
+        assert!(wrapped.contains("proj-abc"), "{wrapped}");
+        assert!(wrapped.ends_with("Build auth"), "{wrapped}");
+
+        assert!(
+            core.sessions
+                .inner
+                .project_orchestrator_prompt("project-orchestrator-proj-abc", "   ")
+                .is_none(),
+            "empty idle prompt must not be wrapped"
+        );
+        assert!(
+            core.sessions
+                .inner
+                .project_orchestrator_prompt("normal-chat-1", "Build auth")
+                .is_none(),
+            "regular chats must not be wrapped"
+        );
     }
 }

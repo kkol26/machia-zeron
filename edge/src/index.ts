@@ -87,6 +87,8 @@ import { PreviewRoom } from "./preview-room";
 import { DeviceRoom } from "./device-room";
 import { RegistryRoom } from "./registry-room";
 import { ChatRoom } from "./chat-room";
+import { ProjectRoom } from "./project-room";
+import { projectRoute } from "./project-route";
 import { CloudAccount } from "./cloud/cloud-account";
 import { CloudIndex } from "./cloud/cloud-index";
 import { DeleteWorkflow, ProvisionWorkflow, SleepWorkflow, WakeWorkflow } from "./cloud/workflows";
@@ -109,7 +111,7 @@ import { handleVaultRoute } from "./vault-routes";
 import { handleUserDirectoryRoute, UserDirectory } from "./user-directory";
 import installSh from "./install.sh";
 
-export { SessionRoom, DeviceRoom, RegistryRoom, ChatRoom, PreviewRoom, CloudAccount, CloudIndex, UserDirectory };
+export { SessionRoom, DeviceRoom, RegistryRoom, ChatRoom, ProjectRoom, PreviewRoom, CloudAccount, CloudIndex, UserDirectory };
 export { ProvisionWorkflow, WakeWorkflow, SleepWorkflow, DeleteWorkflow };
 
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -260,6 +262,9 @@ export default {
     }
     const chatResponse = chatRoute(request, env, auth.userId, auth.orgId, chatRunner);
     if (chatResponse) return chatResponse;
+
+    const projectResponse = projectRoute(request, env, auth.userId, auth.orgId);
+    if (projectResponse) return projectResponse;
 
     // ── workspace rooms (ARCHITECTURE §2.2/§6.1): same SessionRoom DO class;
     //    the caller's WorkOS org claim (`org_id`) must equal the URL's orgId,

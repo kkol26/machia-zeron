@@ -1443,6 +1443,8 @@ local function Composer(): Node
 			end,
 			drop_overlay = false,
 			on_send = send,
+			can_resume = function() return store.can_resume(open()) end,
+			on_resume = function() store.resume(open()) end,
 			on_stop = function()
 				local id = session_id:peek()
 				if id then

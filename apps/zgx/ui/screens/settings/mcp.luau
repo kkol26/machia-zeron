@@ -690,7 +690,7 @@ local function connect_body(step: string): Node
 			py = "$space.3",
 			rounded = "$radius.lg",
 			bg = "$zeron.secondary.bg",
-			progress.ProgressRing { size = 16, tone = "neutral", label = ui.t("settings.mcp.connect.waiting_label"):get() },
+			progress.ProgressRing { size = 16, tone = "neutral", label = ui.t("settings.mcp.connect.waiting_label") },
 			ui.text {
 				function(): string
 					if connect_another:get() then
@@ -1617,7 +1617,7 @@ local function sign_in_control(now: State<mcp.Server>): Node
 		end
 		return "none"
 	end, {
-		waiting = ui.div { px = "$space.2", progress.ProgressRing { size = 14, tone = "neutral", label = ui.t("settings.mcp.row.waiting"):get() } },
+		waiting = ui.div { px = "$space.2", progress.ProgressRing { size = 14, tone = "neutral", label = ui.t("settings.mcp.row.waiting") } },
 		sign_in = ds.Button {
 			ui.t("settings.mcp.row.sign_in"),
 			tone = "secondary",
@@ -1662,7 +1662,7 @@ local AccountRow = ui.component(function(props: { now: State<mcp.Server> }): Nod
 				tone = "neutral",
 				mono = true,
 				class = "mcp-agent-name",
-				tooltip = ui.t("settings.mcp.row.agent_name_tip"):get(),
+				tooltip = ds.Tooltip { ui.t("settings.mcp.row.agent_name_tip") },
 			}),
 			ui.show(function(): boolean
 				local st = state_of(now:get())
@@ -2135,7 +2135,7 @@ function M.view(): Node
 							ui.show(function(): boolean
 								local first = to_add:get()[1]
 								return first ~= nil and first.id ~= p.id
-							end, ds.Settings.Rule()),
+							end, ds.Settings.Rule),
 							preset_row(p),
 						}
 					end, {

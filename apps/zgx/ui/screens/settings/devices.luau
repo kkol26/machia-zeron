@@ -23,6 +23,7 @@ local status = require("@ds/status")
 local sessions = require("@account/sessions")
 local search = require("@app/screens/settings/search")
 local rename = require("@app/screens/settings/rename_row")
+local workspace_view = require("@app/screens/shell/view")
 
 local M = {}
 
@@ -368,6 +369,13 @@ function M.view(): Node
 			search.anchor(
 				"devices",
 				ds.Settings.Section {
+					ui.show(function(): boolean
+						return workspace_view.settings_context:get() == "hosts"
+					end, ds.Callout {
+						tone = "info",
+						title = ui.t("settings.devices.hosts_context_title"),
+						body = ui.t("settings.devices.hosts_context_body"),
+					}),
 					ui.presence(function(): string
 						return list_kind(list)
 					end, function(kind: string): Node

@@ -55,6 +55,9 @@ pub mod capabilities {
     /// A device set up later follows the account's others by it; advertised
     /// only while it's on, so not in [`CURRENT`].
     pub const ASYNC_DELEGATION_V1: &str = "async-delegation-v1";
+    /// The host supports project-scoped task pools, Task Manager admission
+    /// control, and multi-model execution topologies (`project-tasks1`).
+    pub const PROJECT_TASKS_V1: &str = "project-tasks-v1";
 
     pub const CURRENT: &[&str] = &[
         COMPOSER_REFERENCES_V1,
@@ -72,6 +75,7 @@ pub mod capabilities {
         UPDATE_ABILITY_V1,
         ATTACHMENT_STORE_V1,
         crate::voice::remote::CAPABILITY,
+        PROJECT_TASKS_V1,
     ];
 
     pub fn current() -> Vec<String> {
@@ -192,7 +196,8 @@ mod tests {
                     "zgx-interface-v1",
                     "update-ability-v1",
                     "attachment-store-v1",
-                    "voice-client-media-v1"
+                    "voice-client-media-v1",
+                    "project-tasks-v1"
                 ],
             })
         );

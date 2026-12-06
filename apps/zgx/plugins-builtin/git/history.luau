@@ -1270,6 +1270,11 @@ return function(zeron: any, Repo: any, words: any)
 		-- The list in its card: what it holds and the controls as its head,
 		-- the search under it, the commits under that.
 		local function card(): Node
+			local head = ui.ref()
+			local function compact_head(): boolean
+				local w = head.width or 0
+				return w > 0 and w < 240
+			end
 			return ui.column {
 				w_full = true,
 				grow = 1,
@@ -1281,12 +1286,16 @@ return function(zeron: any, Repo: any, words: any)
 				overflow = "hidden",
 				ui.row {
 					id = "git-history-head",
+					ref = head,
 					w_full = true,
-					h = Changes.HEAD,
+					min_h = Changes.HEAD,
 					shrink = 0,
 					pl = "$space.3",
 					pr = git.HEAD_END,
 					gap = "$space.2",
+					py = function() return if compact_head() then "$space.1" else 0 end,
+					flex_wrap = compact_head,
+					justify = "end",
 					items = "center",
 					FadeText {
 						function(): string
@@ -1304,6 +1313,7 @@ return function(zeron: any, Repo: any, words: any)
 						end,
 						grow = 1,
 						min_w = 0,
+						w_full = compact_head,
 						text_size = "$font.size.sm",
 						weight = "$font.weight.medium",
 						color = "$text.secondary",

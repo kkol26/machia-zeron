@@ -621,24 +621,11 @@ return function(zeron: any, Repo: any, words: any)
 			elseif string.sub(p, 1, 6) == "empty:" then
 				return empty(string.sub(p, 7))
 			end
-			if not wide then
-				return panel(true)
-			end
-			if chosen:peek() == "" or not m.by_path:peek()[chosen:peek()] then
+			if wide and (chosen:peek() == "" or not m.by_path:peek()[chosen:peek()]) then
 				local first = m.files:peek()[1]
-				if first then
-					chosen:set(first.path)
-				end
+				if first then chosen:set(first.path) end
 			end
-			return ui.row {
-				w_full = true,
-				grow = 1,
-				min_h = 0,
-				gap = "$space.4",
-				items = "stretch",
-				ui.column { w = ui.raw(360, "the gallery's file list beside a diff"), shrink = 0, min_h = 0, panel(false) },
-				ui.column { grow = 1, min_w = 0, min_h = 0, diff_card() },
-			}
+			return Changes.file_detail(wide, 360, panel, diff_card)
 		end, { w_full = true, grow = 1, min_h = 0, enter = { opacity = { 0, 1 }, duration = 120 } })
 
 		-- -- the dock: commit, pushing, a push refused ------------------------
@@ -793,6 +780,7 @@ return function(zeron: any, Repo: any, words: any)
 					ui.row {
 						id = "git-dock-foot",
 						w_full = true,
+						flex_wrap = true,
 						gap = "$space.1",
 						items = "center",
 						who,

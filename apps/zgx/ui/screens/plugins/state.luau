@@ -60,6 +60,8 @@ export type Item = {
 	mcp: boolean?,
 	error: string?,
 	own: boolean?,
+	builtin: boolean?,
+	icon_svg: string?,
 	-- What exactly it is (the engine's content hash): a decision names it.
 	hash: string?,
 	-- Why it stopped working here, when it did (the app withdrew it).

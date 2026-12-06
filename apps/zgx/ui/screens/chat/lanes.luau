@@ -323,17 +323,15 @@ M.unsent = ui.state("chat_lanes_unsent", {} :: { [string]: string })
 M.take_keys = ui.state("chat_lanes_take_keys", {} :: { [string]: boolean })
 -- Where an unsent side chat's composer starts, where it isn't its
 -- parent's (screens/chat/lane_tab reads it once, as it seeds the place).
-M.starts = ui.state("chat_lanes_starts", {} :: { [string]: { project: string?, device: string? } })
+M.starts = ui.state("chat_lanes_starts", {} :: { [string]: { project: string?, device: string?, model: string? } })
 
 local function set_in(s: State<any>, key: string, value: any)
-	local now = table.clone(s:peek())
-	now[key] = value
-	s:set(now)
+	s:set_key(key, value)
 end
 
 -- The shipping app's "New side chat": a side chat of the session, opened in
 -- its panel; made, where its parent is, as its first message is sent.
-function M.new_side_chat(session: string?, at: { project: string?, device: string? }?)
+function M.new_side_chat(session: string?, at: { project: string?, device: string? }?, panel_key: string?)
 	if not session then
 		ds.toast.show { title = locale.s("chat.lanes.need_conversation"), tone = "warning" }
 		return
@@ -345,7 +343,12 @@ function M.new_side_chat(session: string?, at: { project: string?, device: strin
 	set_in(M.unsent, id, session)
 	-- (Its composer takes the keys as it's made: nothing to read yet.)
 	set_in(M.take_keys, id, true)
-	M.open(session, { kind = "side_chat", id = id, title = locale.s("chat.lanes.new_side_chat") })
+	local title = locale.s("chat.lanes.new_side_chat")
+	if panel_key then
+		require("@app/screens/panel/state").open(panel_key, "side_chat", { chat = id, title = title })
+	else
+		M.open(session, { kind = "side_chat", id = id, title = title })
+	end
 end
 
 -- A side chat's first message: the chat made, then the message sent to it
@@ -380,7 +383,10 @@ function M.send_first(id: string, text: string, picks: { [string]: any }?, place
 			end
 		end
 	end
-	local made: { [string]: any } = { parent = parent, id = id }
+	local made: { [string]: any } = { id = id }
+	if parent and parent ~= "" then
+		made.parent = parent
+	end
 	if place then
 		made.project, made.device, made.branch, made.cwd = place.project, place.device, place.branch, place.cwd
 		-- (No project: none of the parent's, nor its folder.)

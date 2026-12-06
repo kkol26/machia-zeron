@@ -17,7 +17,7 @@ local function route(app: any): string
 	return tostring(app:state("shell_route_path"))
 end
 local function open_panel(app: any)
-	app:click('#titlebar >> role:button "Panel"')
+	app:command("shell.toggle_files")
 	app:frames(60)
 end
 -- Its edge from the keys (a step each, ⇧ four), as a drag sets it.

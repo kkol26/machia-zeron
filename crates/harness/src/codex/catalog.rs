@@ -82,13 +82,6 @@ const MAX_LADDER: &[ReasoningLevel] = &[
     ReasoningLevel::Max,
 ];
 
-const XHIGH_LADDER: &[ReasoningLevel] = &[
-    ReasoningLevel::Low,
-    ReasoningLevel::Medium,
-    ReasoningLevel::High,
-    ReasoningLevel::XHigh,
-];
-
 /// The service-tier select the app server reports per model (`serviceTiers` /
 /// `additionalSpeedTiers` in `model/list`); "default" means Standard and is
 /// omitted from the wire params entirely.
@@ -128,74 +121,68 @@ fn model(
     }
 }
 
-/// The curated fallback catalog: newest family first, with efforts as the
-/// app server reports them. Daybreak Blue reports NO service tiers, so it
-/// carries no trait — sending `serviceTier: priority` for it would be
-/// rejected. The live `model/list` remains authoritative whenever available.
+/// The curated fallback catalog: newest family first (matching Codex 0.163.0),
+/// with efforts as the app server reports them. Daybreak Blue reports NO
+/// service tiers, so it carries no trait — sending `serviceTier: priority` for
+/// it would be rejected. The live `model/list` remains authoritative whenever
+/// available.
 pub(crate) fn static_models() -> Vec<Model> {
     vec![
         model(
+            "gpt-6.1-sol",
+            "GPT-6.1-Sol",
+            "Latest workhorse model for coding and everyday work.",
+            ULTRA_LADDER,
+            vec![service_tier()],
+        ),
+        model(
             "gpt-6-astra",
             "GPT-6-Astra",
-            "Our most capable model for complex, demanding work.",
+            "Frontier intelligence for the most demanding work.",
             ULTRA_LADDER,
+            vec![service_tier()],
+        ),
+        model(
+            "gpt-6-sol",
+            "GPT-6-Sol",
+            "Previous generation workhorse model.",
+            ULTRA_LADDER,
+            vec![service_tier()],
+        ),
+        model(
+            "gpt-6-luna",
+            "GPT-6-Luna",
+            "Fast and affordable model for easier tasks.",
+            MAX_LADDER,
             vec![service_tier()],
         ),
         model(
             "gpt-5.6-sol",
             "GPT-5.6-Sol",
-            "Frontier reasoning flagship",
+            "Older generation workhorse model.",
             ULTRA_LADDER,
             vec![service_tier()],
         ),
         model(
             "gpt-5.6-terra",
             "GPT-5.6-Terra",
-            "Deep multi-step agentic work",
+            "Older balanced model for straightforward work.",
             ULTRA_LADDER,
             vec![service_tier()],
         ),
         model(
             "gpt-5.6-luna",
             "GPT-5.6-Luna",
-            "Fast frontier model",
+            "Older fast and efficient model.",
             MAX_LADDER,
             vec![service_tier()],
         ),
         model(
             "gpt-daybreak-blue-latest",
             "Daybreak Blue",
-            "Frontier model for defensive cybersecurity work",
+            "Latest frontier agentic coding model for broad defensive cybersecurity work.",
             ULTRA_LADDER,
             Vec::new(),
-        ),
-        model(
-            "gpt-5.5",
-            "GPT-5.5",
-            "Previous generation flagship",
-            XHIGH_LADDER,
-            vec![service_tier()],
-        ),
-        model(
-            "gpt-5.4",
-            "GPT-5.4",
-            "Reliable general coding",
-            XHIGH_LADDER,
-            vec![service_tier()],
-        ),
-        model(
-            "gpt-5.4-mini",
-            "GPT-5.4-Mini",
-            "Small, fast and capable",
-            XHIGH_LADDER,
-            vec![service_tier()],
-        ),
-        model(
-            "gpt-5.3-codex-spark",
-            "GPT-5.3-Codex-Spark",
-            "Ultra-fast lightweight coding",
-            XHIGH_LADDER,
-            vec![service_tier()],
         ),
     ]
 }
@@ -217,10 +204,12 @@ mod tests {
     #[test]
     fn catalog_is_newest_first_with_service_tiers() {
         let models = static_models();
-        assert_eq!(models.len(), 9);
-        assert_eq!(models[0].id, "gpt-6-astra");
+        assert_eq!(models.len(), 8);
+        assert_eq!(models[0].id, "gpt-6.1-sol");
         assert!(models[0].reasoning_levels.contains(&ReasoningLevel::Ultra));
-        assert!(!models[5].reasoning_levels.contains(&ReasoningLevel::Max));
+        assert_eq!(models[3].id, "gpt-6-luna");
+        assert!(models[3].reasoning_levels.contains(&ReasoningLevel::Max));
+        assert!(!models[3].reasoning_levels.contains(&ReasoningLevel::Ultra));
         for m in &models {
             let tier = m.options.iter().find(|o| o.id == "serviceTier");
             // Daybreak Blue reports no service tiers on the wire.

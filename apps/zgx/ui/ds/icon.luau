@@ -19,6 +19,7 @@ export type Name =
 	| "trash-bin-minimalistic"
 	| "folder"
 	| "alt-arrow-down"
+	| "chevrons-up-down"
 	| "alt-arrow-left"
 	| "alt-arrow-right"
 	| "alt-arrow-right-bold"
@@ -34,10 +35,13 @@ export type Name =
 	| "access-edits"
 	| "access-full"
 	| "monitor"
+	| "home"
 	| "cloud"
 	| "wifi-off"
 	| "fast-tier"
 	| "fast-tier-bold"
+	| "gauge"
+	| "filter"
 	| "star"
 	| "star-bold"
 	| "status-working"
@@ -96,6 +100,7 @@ export type Name =
 	| "alt-arrow-up"
 	| "stop"
 	| "action-play"
+	| "action-play-filled"
 	| "action-test"
 	| "action-lint"
 	| "action-configure"
@@ -142,6 +147,7 @@ export type Name =
 	| "paperclip"
 	| "restart"
 	| "scissors"
+	| "machia-logo"
 
 -- `name` may be a function: the icon follows it (a checkout's folder or
 -- worktree).

@@ -30,10 +30,73 @@ local M = {}
 M.rail = false
 
 M.collapsed = ui.persist("shell_collapsed", false)
+-- The project being browsed in the sidebar is independent of the chat open
+-- in the main workspace. Nil leaves the area below the project selector blank.
+M.project = ui.persist("shell_workspace_project", nil :: string?)
+M.project_tool = ui.persist("shell_workspace_project_tool", "threads")
+M.zeron_projects = ui.persist("shell_zeron_projects", false)
+M.project_popup = ui.state("shell_project_popup", nil :: { project: string, tool: string }?)
+M.tool_project = ui.computed(function(): string?
+	local popup = M.project_popup:get()
+	return if popup then popup.project else M.project:get()
+end)
+
+function M.show_project_threads()
+	if M.project_popup:peek() then
+		M.project_popup:set(nil)
+	else
+		M.project_tool:set("threads")
+	end
+end
+
+-- The app-level destination is independent of the chat route and the
+-- project toolbar view. Scheduled and global pull requests can therefore
+-- replace the workspace without changing the selected chat or its draft.
+M.destination = ui.persist("shell_workspace_destination", "home")
+function M.open_workspace(destination: string)
+	ui.batch(function()
+		route.return_to_chat()
+		M.destination:set(destination)
+		M.collapsed:set(false)
+	end)
+end
+
+M.project_tool_pins = ui.persist("shell_workspace_project_tool_pins", {
+	"threads",
+	"bots",
+	"tasks",
+	"model_settings",
+	"files",
+	"workflows",
+	"commands",
+	"sources",
+	"pull_requests",
+	"settings",
+} :: { string })
+M.include_project_chats = ui.persist("shell_workspace_include_project_chats", false)
+M.included_chat_projects = ui.persist("shell_workspace_included_chat_projects", {} :: { string })
+-- A contextual entry into Devices settings (Mobile or Hosts), when the
+-- caller can give that page a more specific explanation.
+M.settings_context = ui.state("shell_settings_context", nil :: string?)
+M.usage_open = ui.state("shell_usage_open", false)
+ui.effect(function()
+	local c = route.current:get()
+	if (c.name ~= "settings" or c.page ~= "devices") and M.settings_context:peek() ~= nil then
+		M.settings_context:set(nil)
+	end
+end)
+M.workspace_sections = {
+	chats = ui.persist("shell_workspace_chats_open", true),
+	bots = ui.persist("shell_workspace_bots_open", true),
+	projects = ui.persist("shell_workspace_projects_open", true),
+}
 -- Each session's panel, open (by session id; absent, closed).
 M.panels = ui.state("shell_panel_open", {} :: { [string]: boolean })
 -- Each session's panel, expanded over its chat (by session id).
 M.expanded_panels = ui.state("shell_panel_expanded", {} :: { [string]: boolean })
+M.split_direction = ui.persist("shell_workspace_split_direction", "right")
+local panel_edges = ui.state("shell_workspace_panel_edges", {} :: { [string]: string })
+local chat_fills = ui.state("shell_workspace_chat_fills", {} :: { [string]: boolean })
 -- Whose panel the window shows: the session it shows a chat of (settings
 -- over it keeps it), or a plugin's page's (`page:<plugin>/<id>`: a page has
 -- a panel of its own).
@@ -49,6 +112,24 @@ local function owner(c: any): string?
 end
 local function session(): string?
 	return owner(route.chat:get())
+end
+local function layout_owner(): string?
+	local p = route.project:get()
+	return if p then `project:{p.id}` else session()
+end
+M.panel_edge = ui.computed(function(): string
+	return panel_edges:get()[layout_owner() or ""] or "right"
+end)
+M.chat_filled = ui.computed(function(): boolean
+	return chat_fills:get()[layout_owner() or ""] == true
+end)
+function M.move_panel(edge: string)
+	local id = layout_owner()
+	if id then panel_edges:set_key(id, edge) end
+end
+function M.fill_chat(fill: boolean)
+	local id = layout_owner()
+	if id then chat_fills:set_key(id, if fill then true else nil) end
 end
 -- The chats side by side in the page's split (screens/shell/split
 -- keeps the list). Their panel is one: open for any of them, it stays open
@@ -83,6 +164,7 @@ function M.set_files(on: boolean)
 	end
 	local members = sharing(id, true)
 	local was_open = M.files:peek()
+	M.fill_chat(false)
 	local now = table.clone(M.panels:peek())
 	for _, member in members do
 		now[member] = if on then true else nil
@@ -115,6 +197,13 @@ function M.toggle_expanded()
 		return
 	end
 	M.expanded_panels:set_key(id, if M.expanded:peek() then nil else true)
+end
+function M.fill_panel(fill: boolean)
+	local id = owner(route.chat:peek())
+	if id then
+		M.fill_chat(false)
+		M.expanded_panels:set_key(id, if fill then true else nil)
+	end
 end
 -- The sidebar's width as it shows, each frame as it folds or comes back
 -- (its column, the window's gap before its card included).

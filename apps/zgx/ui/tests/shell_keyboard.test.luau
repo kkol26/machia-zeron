@@ -12,7 +12,7 @@ end
 -- The focused node's line, as the tree says. (The window's dump stops
 -- past a budget: the title bar, drawn last, is read on its own too.)
 local function focused(app: any): string
-	for _, dump in { app:tree(), app:tree("#titlebar") } do
+	for _, dump in { app:tree(), app:tree("#shell-page"), app:tree("#titlebar") } do
 		for line in dump:gmatch("[^\n]+") do
 			if line:find(" focused", 1, true) then
 				return line
@@ -48,7 +48,7 @@ test("the panel's edge is a Tab stop only while the panel shows", function()
 	app:frames(30)
 	local closed = walk(app, 60)
 	expect(find(closed, "Resize files")).to_be_nil()
-	app:click('#titlebar >> role:button "Panel"')
+	app:command("shell.toggle_files")
 	app:frames(60)
 	local opened = walk(app, 80)
 	expect(find(opened, "Resize files")).never.to_be_nil()
@@ -61,9 +61,9 @@ test("Tab reads each part of the shell in its order: the sidebar's rows, the pag
 	local app = open()
 	app:click('#shell-sidebar >> role:button "Fix the build"')
 	app:frames(30)
-	app:click('#titlebar >> role:button "Panel"')
+	app:command("shell.toggle_files")
 	app:frames(60)
-	local stops = walk(app, 90)
+	local stops = walk(app, 105)
 	local from = find(stops, '"New chat"') :: number
 	local round = table.move(stops, from, #stops, 1, {})
 	local function at(what: string): number
@@ -82,7 +82,6 @@ test("Tab reads each part of the shell in its order: the sidebar's rows, the pag
 		'"Resize files"',
 		'"Toggle sidebar"',
 		'"Back"',
-		'"Panel"',
 	}
 	for i = 2, #order do
 		if at(order[i - 1]) >= at(order[i]) then

@@ -37,6 +37,7 @@ pub mod error;
 pub mod events;
 mod host_stream;
 mod live;
+pub mod project_tasks;
 pub mod provider_login;
 pub mod providers;
 pub mod rpc;
@@ -74,7 +75,8 @@ pub use zeron_term_link::remote::TerminalPath;
 pub use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
 pub use zeron_proto::{
     ChangeRequestState, ChangeRequestSummary, ChatConfig, ChatIndicator, ContextUsage,
-    UserInputAnswer, UserInputQuestion, WorktreeSpec,
+    ProjectTask, ProjectTasksSnapshot, TaskConflict, TaskStatus, UserInputAnswer,
+    UserInputQuestion, WorktreeSpec,
 };
 
 /// Wall clock in epoch millis.

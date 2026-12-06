@@ -54,21 +54,11 @@ pub fn engine_config_from_env() -> zeron_engine::EngineConfig {
     }
 }
 
-/// `ZERON_HARNESS` (kebab-case id) picks the default harness for chats without a
-/// config row — `mock` powers the e2e smoke; default `claude-code`.
-pub fn harness_from_env() -> zeron_engine::HarnessId {
-    match std::env::var("ZERON_HARNESS").as_deref().map(str::trim) {
-        Ok("mock") => zeron_engine::HarnessId::Mock,
-        Ok("codex") => zeron_engine::HarnessId::Codex,
-        Ok("cursor") => zeron_engine::HarnessId::Cursor,
-        Ok("devin") => zeron_engine::HarnessId::Devin,
-        Ok("grok") => zeron_engine::HarnessId::Grok,
-        Ok("hermes") => zeron_engine::HarnessId::Hermes,
-        Ok("pi") => zeron_engine::HarnessId::Pi,
-        Ok("antigravity") => zeron_engine::HarnessId::Antigravity,
-        Ok("muse") => zeron_engine::HarnessId::Muse,
-        _ => zeron_engine::HarnessId::ClaudeCode,
-    }
+/// Explicit default override. Without one the engine selects an available local agent.
+pub fn harness_from_env() -> Option<zeron_engine::HarnessId> {
+    std::env::var("ZERON_HARNESS")
+        .ok()
+        .and_then(|slug| zeron_engine::HarnessId::from_slug(slug.trim()))
 }
 
 /// `zeron mcp`: one bridge per agent session, and it only relays — stdio

@@ -17,7 +17,7 @@
 
 local M = {}
 
-export type Kind = "files" | "terminal" | "plugin" | "browser" | "side_chat" | "subagent"
+export type Kind = "files" | "terminal" | "plugin" | "browser" | "side_chat" | "subagent" | "taskboard" | "custom"
 export type Tab = {
 	id: string,
 	kind: Kind,
@@ -45,6 +45,8 @@ export type Tab = {
 	title: string?,
 	icon: string?,
 	data: any?,
+	-- The project shown by a Taskboard.
+	project: string?,
 	-- A lane's (a side chat, a subagent: screens/chat/lane_tab): the chat
 	-- it shows (a side chat's id, a subagent's doc).
 	chat: string?,
@@ -53,6 +55,7 @@ export type Session = { tabs: { Tab }, active: string?, visited: { string } }
 
 M.sessions = ui.state("panel_sessions", {} :: { [string]: Session })
 local next_id = ui.state("panel_next_id", 1)
+local next_workspace_id = ui.state("panel_next_workspace_id", 1)
 
 local EMPTY: Session = { tabs = {}, visited = {} }
 
@@ -164,11 +167,13 @@ function M.focuser(key: string, id: string, focus: () -> ()): () -> ()
 	end
 end
 
-function M.open(key: string, kind: Kind, extra: { [string]: any }?): string
+function M.open(key: string, kind: Kind, extra: { [string]: any }?, take_keys: boolean?): string
 	local s = copy(peek(key))
-	local n = next_id:peek()
-	next_id:set(n + 1)
-	local id = `tab{n}`
+	local workspace = string.sub(key, 1, 10) == "workspace:"
+	local counter = if workspace then next_workspace_id else next_id
+	local n = counter:peek()
+	counter:set(n + 1)
+	local id = if workspace then `workspace-tab{n}` else `tab{n}`
 	local tab: Tab = { id = id, kind = kind, path = if extra then extra.path else nil }
 	if kind == "plugin" and extra then
 		tab.plugin, tab.plugin_kind = extra.plugin, extra.plugin_kind
@@ -176,6 +181,15 @@ function M.open(key: string, kind: Kind, extra: { [string]: any }?): string
 	end
 	if kind == "browser" and extra then
 		tab.url = extra.url
+		tab.title, tab.data = extra.title, extra.data
+	end
+	if kind == "custom" and extra then
+		tab.title, tab.icon, tab.data = extra.title, extra.icon, extra.data
+	end
+	if kind == "taskboard" and extra then
+		tab.project = extra.project
+		tab.title = "Taskboard"
+		tab.icon = "checklist"
 	end
 	if (kind == "side_chat" or kind == "subagent") and extra then
 		tab.chat, tab.title, tab.data = extra.chat, extra.title, extra.data
@@ -197,16 +211,16 @@ function M.open(key: string, kind: Kind, extra: { [string]: any }?): string
 	s.active = id
 	visit(s, id)
 	write(key, s)
-	M.want_keys(key, id)
+	if take_keys ~= false then M.want_keys(key, id) end
 	return id
 end
 
-function M.activate(key: string, id: string?)
+function M.activate(key: string, id: string?, take_keys: boolean?)
 	local s = copy(peek(key))
 	-- (Turned to again, already in front, as the panel opens on it: the
 	-- keyboard all the same.)
 	if s.active == id then
-		M.want_keys(key, id)
+		if take_keys ~= false then M.want_keys(key, id) end
 		return
 	end
 	s.active = id
@@ -214,7 +228,7 @@ function M.activate(key: string, id: string?)
 	ui.batch(function()
 		write(key, s)
 	end)
-	M.want_keys(key, id)
+	if take_keys ~= false then M.want_keys(key, id) end
 end
 
 -- The tab with `id` (in `key`), if it's still open.
@@ -225,6 +239,19 @@ function M.find(key: string, id: string): Tab?
 		end
 	end
 	return nil
+end
+
+function M.set_file(key: string, id: string, path: string)
+	local s = copy(peek(key))
+	for index, tab in s.tabs do
+		if tab.id == id and tab.kind == "files" then
+			local updated = table.clone(tab)
+			updated.path = path
+			s.tabs[index] = updated
+			write(key, s)
+			return
+		end
+	end
 end
 
 function M.close(key: string, id: string)

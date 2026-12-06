@@ -14,6 +14,7 @@ local locale = require("@ds/locale")
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
 local view = require("@app/screens/shell/view")
+local plugin_pages = ui.shared("plugins.pages", {} :: { any })
 local fit = require("@app/screens/shell/fit")
 local appearance = require("@app/screens/shell/appearance")
 local onboarding_state = require("@app/screens/onboarding/state")
@@ -70,6 +71,7 @@ local function session_items(): { Item }
 			pinned = pinned[c.id],
 			verb = locale.s("shell.palette.open"),
 			run = function()
+				view.destination:set("home")
 				route.open_session(c.id)
 			end,
 			alt = if archived
@@ -510,6 +512,33 @@ local function root(): { Item }
 			host.invoke("app.reload_interface")
 		end,
 	})
+	for _, page in {
+		{ id = "pull_requests", label = "global_pr", icon = "pull-request" },
+		{ id = "scheduled", icon = "calendar" },
+		{ id = "tasks", icon = "bot" },
+	} do
+		table.insert(out, {
+			id = `g-workspace-{page.id}`,
+			label = locale.s(`shell.workspace.{page.label or page.id}`),
+			section = locale.s("shell.palette.go_to"),
+			icon = page.icon,
+			run = function()
+				view.open_workspace(page.id)
+			end,
+		})
+	end
+	for _, page in plugin_pages:get() do
+		table.insert(out, {
+			id = `g-plugin-{page.plugin}/{page.id}`,
+			label = page.title,
+			section = locale.s("shell.workspace.plugins"),
+			icon = page.icon or "widget",
+			run = function()
+				view.destination:set("home")
+				route.plugin_page(page.plugin, page.id)
+			end,
+		})
+	end
 	-- Where settings go: each of its pages.
 	for _, id in settings.pages:get() do
 		local page = settings.page(id)

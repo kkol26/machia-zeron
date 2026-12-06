@@ -38,6 +38,7 @@ pub fn build_id() -> &'static str {
 pub mod auth;
 mod change_request_store;
 pub mod change_requests;
+pub mod ci_gate;
 mod chat2_checkpoint;
 pub mod chat2_host;
 mod chat_persistence;
@@ -72,6 +73,7 @@ mod plugin_agents;
 pub mod plugins;
 pub mod profile;
 pub mod project_actions;
+pub mod project_tasks;
 pub mod registry;
 pub mod remote_terminals;
 pub mod repos;
@@ -85,6 +87,9 @@ pub mod sign_in_catalog;
 pub mod sessions;
 pub mod source_control;
 pub mod spaces;
+pub mod task_manager;
+pub mod task_review;
+pub mod task_runner;
 pub mod terminals;
 pub mod titles;
 pub mod tool_output;
@@ -112,7 +117,12 @@ pub use instance_lock::InstanceLock;
 pub use mcp_servers::McpServers;
 pub use profile::EngineProfile;
 pub use project_actions::ProjectActionsStore;
+pub use project_tasks::ProjectTasksHost;
 pub use registry::{HarnessDescriptor, HarnessRegistry, default_registry};
+
+fn no_default_agent() -> EngineError {
+    EngineError::Other("No local model is available. Select a model or set up an agent in Settings.".into())
+}
 pub use repos::{CheckoutIdentity, Repos, worktree_branch_from_title};
 pub use rpc::EngineRpc;
 pub use run_journal::{JournalError, RunJournal};
@@ -173,8 +183,8 @@ pub struct EngineConfig {
     pub edge_token: Option<String>,
     /// Localhost IPC port for the UI.
     pub ipc_port: u16,
-    /// Harness for doc-command runs on chats without a workspace `config` row.
-    pub default_harness: HarnessId,
+    /// Explicit default for work with no model selection; otherwise use the first available local agent.
+    pub default_harness: Option<HarnessId>,
     /// Workspace-doc org (`ws/{orgId}` room). `None` = `$ZERON_ORG_ID` or the dev default.
     /// In WorkOS mode the signed-in session's org wins.
     pub org_id: Option<String>,
@@ -197,6 +207,7 @@ pub struct EngineCore {
     /// I/O routing for terminals on other devices (direct link or relay).
     pub remote_terminals: remote_terminals::RemoteTerminals,
     pub project_actions: ProjectActionsStore,
+    pub project_tasks: ProjectTasksHost,
     pub previews: zeron_preview::PreviewService,
     pub change_requests: CheckoutChangeRequests,
     pub diff_sync: CheckoutDiffSync,
@@ -240,7 +251,7 @@ impl EngineCore {
     pub fn assemble(
         data_dir: &Path,
         registry: Arc<HarnessRegistry>,
-        default_harness: HarnessId,
+        default_harness: impl Into<Option<HarnessId>>,
         edge: Option<EdgeConfig>,
     ) -> Result<Self, EngineError> {
         let org_id = env_or("ZERON_ORG_ID", DEFAULT_ORG_ID);
@@ -252,7 +263,7 @@ impl EngineCore {
     pub fn assemble_with_identity(
         data_dir: &Path,
         registry: Arc<HarnessRegistry>,
-        default_harness: HarnessId,
+        default_harness: impl Into<Option<HarnessId>>,
         edge: Option<EdgeConfig>,
         org_id: &str,
         user_id: &str,
@@ -265,7 +276,7 @@ impl EngineCore {
     pub fn assemble_with_profile(
         profile: EngineProfile,
         registry: Arc<HarnessRegistry>,
-        default_harness: HarnessId,
+        default_harness: impl Into<Option<HarnessId>>,
         edge: Option<EdgeConfig>,
     ) -> Result<Self, EngineError> {
         let data_dir = profile.device_root();
@@ -283,7 +294,7 @@ impl EngineCore {
     pub fn assemble_with_profile_locked(
         profile: EngineProfile,
         registry: Arc<HarnessRegistry>,
-        default_harness: HarnessId,
+        default_harness: impl Into<Option<HarnessId>>,
         edge: Option<EdgeConfig>,
         lock: InstanceLock,
     ) -> Result<Self, EngineError> {
@@ -300,6 +311,7 @@ impl EngineCore {
         // This device's harness enablement (Settings → Providers) rides the
         // engine data dir — per-device, like the CLI installs it gates.
         registry.load_prefs(data_dir);
+        let default_harness = default_harness.into();
         // (Before the store: a first run has none.)
         let async_delegation = Arc::new(orchestration::AsyncDelegation::open(data_dir));
         let store = Arc::new(DocsStore::open(profile.store_root())?);
@@ -433,6 +445,14 @@ impl EngineCore {
         commands.follow_chats(workspace.watch_chats());
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
+        let project_tasks = ProjectTasksHost::open(
+            data_dir,
+            doc_host.store().clone(),
+            doc_host.clone(),
+            &device_id,
+            profile.user_id(),
+        );
+        sessions.set_project_tasks(project_tasks.clone());
         let previews = zeron_preview::PreviewService::new(
             profile.store_root().join("previews.json"),
             device_id.clone(),
@@ -529,6 +549,27 @@ impl EngineCore {
         }));
         let spaces_sync = SpacesSync::start(repos.clone(), workspace.clone(), &device_id);
         plugins.start();
+        task_manager::TaskManager::new(
+            project_tasks.clone(),
+            doc_host.clone(),
+            workspace.clone(),
+            registry.clone(),
+            data_dir.to_path_buf(),
+            viewport_focus.clone(),
+            profile.scope(),
+        )
+        .spawn();
+        task_runner::TaskRunner::new(
+            project_tasks.clone(),
+            sessions.clone(),
+            doc_host.clone(),
+            workspace.clone(),
+            registry.clone(),
+            repos.clone(),
+            data_dir.to_path_buf(),
+            viewport_focus.clone(),
+        )
+        .spawn();
         Ok(Self {
             sessions,
             doc_host,
@@ -540,6 +581,7 @@ impl EngineCore {
             commands,
             remote_terminals: Default::default(),
             project_actions,
+            project_tasks,
             previews,
             change_requests,
             diff_sync,
@@ -723,7 +765,8 @@ impl EngineCore {
         .with_harness_updates(self.harness_updates.clone())
         .with_viewport_focus(self.viewport_focus.clone())
         .with_plugins(self.plugins.clone())
-        .with_mcp_servers(self.mcp_servers.clone());
+        .with_mcp_servers(self.mcp_servers.clone())
+        .with_project_tasks(self.project_tasks.clone());
         if let Some(links) = self.links() {
             rpc = rpc.with_links(links);
         }

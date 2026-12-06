@@ -150,6 +150,10 @@ test("a terminal tab survives a switch to another tab and back", function()
 	expect(eventually(app, function(): boolean
 		return tab_titles(app) == "Terminal 1,Files" and not app:has("#panel-empty")
 	end)).to_be(true)
+	app:resize(140, 640)
+	app:frames(30)
+	expect(app:tree("#panel-terminal-tab1"):match(" (%d+)x%d+")).to_be("138")
+	expect(app:error()).to_be_nil()
 end)
 
 test("closing a tab with unsaved changes asks first; ⌘W closes the active one", function()

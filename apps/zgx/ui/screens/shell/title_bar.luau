@@ -10,6 +10,7 @@
 local ds = require("@ds")
 local route = require("@app/screens/shell/route")
 local fit = require("@app/screens/shell/fit")
+local view = require("@app/screens/shell/view")
 local boundary = require("@app/screens/shell/boundary")
 local locale = require("@ds/locale")
 
@@ -24,6 +25,9 @@ export type Props = {
 	caption_over_art: boolean?,
 	-- A new chat's page has a panel too (v3's).
 	panel_on_home: boolean?,
+	-- A contextual workspace can hide the panel toggle without closing its
+	-- per-chat panel state.
+	panel_available: (() -> boolean)?,
 }
 
 -- Production's "corner card" glyph (icons.rs `corner_card_glyph`): the
@@ -140,6 +144,9 @@ return function(props: Props): Node
 		),
 		ui.show(
 			function(): boolean
+				if props.panel_available and not props.panel_available() then
+					return false
+				end
 				-- (A plugin's page has a panel of its own too.)
 				-- (Under settings, as the chats stand there: in v3 it's beside them.)
 				local name = if props.panel_on_home == true then route.chat:get().name else route.current:get().name
@@ -167,12 +174,30 @@ return function(props: Props): Node
 		left = 0,
 		right = 0,
 		top = 0,
+		h = 38,
 		-- (Over the sidebar's top and the page's: the pointer goes through
 		-- to them, but for the bar's own controls.)
 		pointer_events = "none",
+		ui.div {
+			id = "titlebar-background",
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = 0,
+			h = 38,
+			pointer_events = "none",
+			bg = "$zeron.window",
+			ui.div { absolute = true, left = 0, right = 0, bottom = 0, h = 1, bg = "$border.subtle" },
+		},
 		ds.TitleBar {
 			collapsed = props.collapsed,
 			on_toggle = fit.toggle_sidebar,
+			on_logo = function()
+				view.open_workspace("dashboard")
+			end,
+			on_search = function()
+				view.palette:set(true)
+			end,
 			-- Glass behind the window's buttons and the controls while the
 			-- sidebar is collapsed over a wallpaper (v2's new chat). Zeron's own
 			-- look has no art here (`art` false): they stand on its top bar.

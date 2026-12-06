@@ -26,7 +26,7 @@ pub fn install(host: &ScriptHost, platform: Rc<RefCell<Option<PlatformService>>>
             };
             let (w, h) = (image.width(), image.height());
             let pixels = image.pixels().to_vec();
-            let path = off_thread(move || write_png(&folder(), w, h, &pixels))
+            let path = off_thread(move || write_png(&folder(), "Pasted image", w, h, &pixels))
                 .await
                 .ok_or("The picture couldn't be saved")??;
             Ok(Value::from(path.to_string_lossy().as_ref()))
@@ -36,15 +36,15 @@ pub fn install(host: &ScriptHost, platform: Rc<RefCell<Option<PlatformService>>>
 
 /// Where pasted pictures are kept until they're sent: this app's own folder
 /// in the system's temporary one.
-fn folder() -> PathBuf {
+pub(crate) fn folder() -> PathBuf {
     std::env::temp_dir().join("zeron-zgx-pasted")
 }
 
 /// `pixels` (RGBA8, `w` by `h`) as a PNG of its own in `dir`, named for when
 /// it was pasted: its path.
-fn write_png(dir: &Path, w: u32, h: u32, pixels: &[u8]) -> Result<PathBuf, String> {
+pub(crate) fn write_png(dir: &Path, label: &str, w: u32, h: u32, pixels: &[u8]) -> Result<PathBuf, String> {
     if w == 0 || h == 0 || pixels.len() != w as usize * h as usize * 4 {
-        return Err("The clipboard's picture is empty".into());
+        return Err("The picture is empty".into());
     }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let stamp = std::time::SystemTime::now()
@@ -52,15 +52,15 @@ fn write_png(dir: &Path, w: u32, h: u32, pixels: &[u8]) -> Result<PathBuf, Strin
         .map(|d| d.as_millis())
         .unwrap_or_default();
     let mut n = 0;
-    let path = loop {
-        let name = if n == 0 { format!("Pasted image {stamp}.png") } else { format!("Pasted image {stamp}-{n}.png") };
+    let (path, file) = loop {
+        let name = if n == 0 { format!("{label} {stamp}.png") } else { format!("{label} {stamp}-{n}.png") };
         let path = dir.join(name);
-        if !path.exists() {
-            break path;
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => break (path, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(e.to_string()),
         }
-        n += 1;
     };
-    let file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w, h);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
@@ -72,7 +72,7 @@ fn write_png(dir: &Path, w: u32, h: u32, pixels: &[u8]) -> Result<PathBuf, Strin
 
 /// `work` on a thread of its own, its answer awaited here (None only if it
 /// panicked), as images.rs's.
-async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+pub(crate) async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (tx, mut rx) = zgx::task::latest();
     std::thread::spawn(move || {
         tx.send(work());
@@ -88,14 +88,14 @@ mod tests {
     fn a_pasted_picture_is_written_as_a_png_of_its_own() {
         let dir = std::env::temp_dir().join(format!("zeron-zgx-pasted-test-{}", std::process::id()));
         let pixels = [255u8, 0, 0, 255, 0, 0, 255, 128];
-        let a = write_png(&dir, 2, 1, &pixels).expect("written");
-        let b = write_png(&dir, 2, 1, &pixels).expect("written again");
+        let a = write_png(&dir, "Pasted image", 2, 1, &pixels).expect("written");
+        let b = write_png(&dir, "Pasted image", 2, 1, &pixels).expect("written again");
         assert_ne!(a, b, "a second paste doesn't overwrite the first");
         assert!(a.extension().is_some_and(|e| e == "png"));
         let decoded = zgx_gpu::assets::decode_image(&std::fs::read(&a).unwrap()).expect("a PNG");
         assert_eq!((decoded.width(), decoded.height()), (2, 1));
         assert_eq!(&decoded.pixels()[..4], &[255, 0, 0, 255]);
-        assert!(write_png(&dir, 2, 2, &pixels).is_err(), "pixels that don't fill it");
+        assert!(write_png(&dir, "Pasted image", 2, 2, &pixels).is_err(), "pixels that don't fill it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

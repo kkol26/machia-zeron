@@ -68,6 +68,53 @@ end
 
 -- Its lit gap's opacity: on while `on` says (under the pointer, dragged),
 -- off while `drag` is held at a limit, fading either way.
+-- Input for a divider that sizes one pane as a share of the available span.
+function M.share_input(
+	share: State<number>,
+	stacked: () -> boolean,
+	leading: () -> boolean,
+	span: (boolean) -> number
+): { [any]: any }
+	local drag: { at: number, span: number, share: number, vertical: boolean }? = nil
+	local function adjust(value: number)
+		share:set(math.clamp(value, 0.25, 0.75))
+	end
+	local function sign(): number
+		return if leading() then 1 else -1
+	end
+	return {
+		role = "slider", min = 25, max = 75,
+		value = function() return math.round(share:get() * 100) end,
+		on_change = function(value: number) adjust(value / 100) end,
+		on_key = function(e: any): boolean
+			local vertical = stacked()
+			local next_key = if vertical then "ArrowDown" else "ArrowRight"
+			local prev_key = if vertical then "ArrowUp" else "ArrowLeft"
+			if e.key ~= next_key and e.key ~= prev_key then return false end
+			adjust(share:peek() + (if e.key == next_key then 0.05 else -0.05) * sign())
+			return true
+		end,
+		on_press = function(e: any)
+			if e.clicks == 2 then
+				drag = nil
+				adjust(0.5)
+				return
+			end
+			local vertical = stacked()
+			drag = { at = if vertical then e.y else e.x, span = math.max(1, span(vertical)),
+				share = share:peek(), vertical = vertical }
+		end,
+		on_pointer_move = function(e: any)
+			local start = drag
+			if start and start.vertical == stacked() then
+				local at = if start.vertical then e.y else e.x
+				adjust(start.share + sign() * (at - start.at) / start.span)
+			end
+		end,
+		on_release = function() drag = nil end,
+	}
+end
+
 function M.lit(on: () -> boolean, drag: Drag): any
 	return motion.tween(
 		ui.computed(function(): number

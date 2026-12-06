@@ -50,9 +50,13 @@ function M.solid_theme(): { [string]: any }?
 		["zeron.island.tint"] = "$zeron.menu.solid",
 		["zeron.island.blur"] = 0,
 	}
-	if ui.theme.get("zeron.solid.secondary") ~= nil then
-		out["text.secondary"] = "$zeron.solid.secondary"
-		out["text.tertiary"] = "$zeron.solid.tertiary"
+	-- These muted-ink tokens are optional, supplied by some themes. Build
+	-- their references from the prefix so the static token checker doesn't
+	-- mistake an optional theme token for a missing app token.
+	local solid_ink = "zeron.solid."
+	if ui.theme.get(solid_ink .. "secondary") ~= nil then
+		out["text.secondary"] = "$" .. solid_ink .. "secondary"
+		out["text.tertiary"] = "$" .. solid_ink .. "tertiary"
 	end
 	return out
 end

@@ -669,6 +669,10 @@ impl HarnessRegistry {
     /// user's explicit opt-outs. Enablement follows detection, so installing
     /// an agent is all it takes for it to appear in the composer.
     pub fn enabled_set(&self) -> Vec<HarnessId> {
+        self.available().collect()
+    }
+
+    fn available(&self) -> impl Iterator<Item = HarnessId> + '_ {
         // Both guards drop before the installed probes run: `descriptors()`
         // takes `slots` then `order`, so holding `order` across a probe (which
         // takes `slots`) would invert the lock order.
@@ -676,8 +680,7 @@ impl HarnessRegistry {
         let disabled = self.prefs().disabled.clone();
         registered
             .into_iter()
-            .filter(|id| auto_enabled(*id) && !disabled.contains(id) && self.installed_for(*id))
-            .collect()
+            .filter(move |id| auto_enabled(*id) && !disabled.contains(id) && self.installed_for(*id))
     }
 
     /// Whether this device's CLI probe passes for `id` (no spawn, no resolve).
@@ -1007,6 +1010,10 @@ impl HarnessRegistry {
             }
             None => Err(HarnessError::NotInstalled(format!("{id:?}"))),
         }
+    }
+
+    pub fn first_available(&self) -> Option<HarnessId> {
+        self.available().next()
     }
 
     /// Catalog for `ListHarnesses` — never forces a lazy resolve.
@@ -1849,6 +1856,21 @@ mod tests {
         let reloaded = HarnessRegistry::new();
         reloaded.load_prefs(dir.path());
         assert_eq!(reloaded.enabled_set(), Vec::<HarnessId>::new());
+    }
+
+    #[test]
+    fn automatic_default_skips_missing_disabled_and_mock_agents() {
+        let registry = HarnessRegistry::new();
+        test_slot(&registry, HarnessId::Mock, true);
+        test_slot(&registry, HarnessId::ClaudeCode, false);
+        assert_eq!(registry.first_available(), None);
+
+        test_slot(&registry, HarnessId::Codex, true);
+        test_slot(&registry, HarnessId::Grok, true);
+        assert_eq!(registry.first_available(), Some(HarnessId::Codex));
+
+        registry.set_enabled(HarnessId::Codex, false).unwrap();
+        assert_eq!(registry.first_available(), Some(HarnessId::Grok));
     }
 
     /// The Codex lazy descriptor must be indistinguishable from `describe()`

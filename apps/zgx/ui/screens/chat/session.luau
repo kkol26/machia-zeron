@@ -10,8 +10,11 @@
 
 local ds = require("@ds")
 local T = require("@ds/transcript")
+local Conversation = require("@app/screens/chat/conversation")
 local store = require("@app/screens/chat/store")
 local route = require("@app/screens/shell/route")
+local shell_view = require("@app/screens/shell/view")
+local tasks_store = require("@account/tasks")
 -- Its side chats and subagents, in a card at the top right (the title
 -- bar's "Show session details").
 local lanes = require("@app/screens/chat/lanes")
@@ -271,15 +274,10 @@ local function Session(id: Id?): Node
 					-- switched to opening where it was left, or at its latest;
 					-- the rest of it (its scrollbar, the way back to the latest,
 					-- a selection's bar) stays as it is.
-					T.Transcript {
-						-- Settings' "Conversation width", followed as it moves.
-						-- (A little wider than the composer each side, so it's
-						-- seen fading as it passes behind.)
-						measure = function(): number
-							return prefs.conversation_width:get() + 24
+					Conversation.transcript({
+						shift_x = function(): number
+							return shared.summary_shift:get()
 						end,
-						side = 20,
-						fade_lead = 12,
 						messages = store.messages,
 						offset = offset,
 						-- Made again (a reload, a template saved), it comes
@@ -302,30 +300,22 @@ local function Session(id: Id?): Node
 						end,
 						on_jump_width = shared.pill_teller("jump", "page"),
 						draft = store.draft,
-						-- Settings' compact transcript: each reply's work
-						-- folded into one group.
-						compact = function(): boolean
-							return prefs.compact_transcript:get()
-						end,
 						on_mention = shared.mention,
-						chat_of = shared.chat_of,
 						open_sender = function(chat: string, title: string)
 							local s = which()
 							if s then
 								lanes.open(s, { kind = "side_chat", id = chat, title = title })
 							end
 						end,
+						on_open_task_board = function(project_id: string, task_id: string?)
+							tasks_store.focus_for_board(project_id, task_id)
+							shell_view.open_workspace("tasks")
+						end,
 						-- An unfinished turn whose host is gone says so, not
 						-- its working word (screens/chat/turn_state).
 						turn_state = TurnGlue.of(function(): any
 							return store.session:get()
 						end, store.messages),
-						on_retry = function(message: string)
-							local s = which()
-							if s then
-								store.retry(s, message)
-							end
-						end,
 						on_attach = shared.attach_quote,
 						pictures = pictures,
 						sent_pictures = sent_pictures,
@@ -347,7 +337,10 @@ local function Session(id: Id?): Node
 						end),
 						-- ⌘F's find (screens/chat/find): its matches marked.
 						find = Find.marks(),
-					},
+					}, {
+						id = which, session = function() return store.session:get() end,
+						docked = true, require_current = true,
+					}),
 					Find.Bar(),
 				},
 			}

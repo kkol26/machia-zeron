@@ -158,6 +158,8 @@ test("search finds a plugin's setting and opens its page at it, while it's on", 
 	local app = open()
 	app:command("plugin_on")
 	app:frames(20)
+	app:click(`{NAV} >> #settings-sidebar-search`)
+	app:frames(10)
 	app:type(`{NAV} >> role:textbox "Search settings"`, "greet again")
 	app:frames(10)
 	expect(app:has('#settings-search-results >> role:option "Greet again every"')).to_be(true)
@@ -369,6 +371,8 @@ test("a plugin's wallpaper is used from its own page, said on Appearance, and ta
 	expect(app:state("shell_wallpaper_plugin")).to_be("")
 	expect(app:state("shell_wallpaper")).to_be("none")
 	expect(line(app, "From Parallax scenes")).to_be("")
+	-- The outgoing wallpaper stays mounted through its 320 ms crossfade.
+	app:frames(30)
 	expect(app:has("#new-chat-background")).to_be(false)
 end)
 

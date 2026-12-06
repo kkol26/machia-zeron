@@ -17,6 +17,7 @@ export type Input = {
 	width: number,
 	sample: Sample?,
 	trailing_width: number,
+	leading_extra: number?,
 	-- Already resolved by control.nest(radius token, border), preserving
 	-- control.nest's special handling of fully rounded corners.
 	control_corner: number,
@@ -29,7 +30,7 @@ export type Input = {
 	multiline: boolean,
 }
 export type Controls = {
-	leading: { left: number, bottom: number, height: number },
+	leading: { left: number, bottom: number, height: number, width: number? },
 	trailing: { right: number, bottom: number, height: number },
 	voice: { left: number, right: number, bottom: number },
 }
@@ -128,7 +129,8 @@ end
 function M.calculate(p: Input, previous_text_expanded: boolean): Geometry
 	local chrome = chrome_of(p.control_corner)
 	local tail = if p.trailing_width > 0 then p.trailing_width else CONTROL * 2 + TEXT_SIDE
-	local line_left = INSET_LINE + CONTROL + TEXT_SIDE
+	local lead = CONTROL + (p.leading_extra or 0)
+	local line_left = INSET_LINE + lead + TEXT_SIDE
 	local line_right = TEXT_SIDE + tail + INSET_LINE
 	local room = p.width - M.BORDER * 2 - line_left - line_right
 	local forced = p.expanded or p.cargo or p.asking or p.dictating
@@ -181,7 +183,7 @@ function M.calculate(p: Input, previous_text_expanded: boolean): Geometry
 			height = if expanded then box - TEXT_TOP - TEXT_BOTTOM else compact_line,
 		},
 		controls = {
-			leading = { left = inset, bottom = inset, height = CONTROL },
+			leading = { left = inset, bottom = inset, height = CONTROL, width = if p.leading_extra and not p.dictating then lead else nil },
 			trailing = { right = inset, bottom = inset - 2, height = 32 },
 			voice = {
 				left = inset + CONTROL + TEXT_SIDE,

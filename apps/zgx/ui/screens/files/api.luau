@@ -130,8 +130,8 @@ function M.reveal(target: Target, path: string): any
 	return ui.call("files.reveal", { target = target, path = path })
 end
 
-function M.open_external(target: Target, path: string): any
-	return ui.call("files.open_external", { target = target, path = path })
+function M.open_external(target: Target, path: string, app: string?): any
+	return ui.call("files.open_external", { target = target, path = path, app = app })
 end
 
 -- `{ kept }`: whether that watch was running already (kept a moment after

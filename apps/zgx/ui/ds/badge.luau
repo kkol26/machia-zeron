@@ -42,7 +42,7 @@ export type Props = {
 	-- Numbers that change hold still (a count, a PR's number).
 	tabular: boolean?,
 	mono: boolean?,
-	tooltip: string?,
+	tooltip: (string | Node)?,
 	-- What finds it (a test, another plugin).
 	class: string?,
 	-- How long the pointer rests before its tooltip shows (ms).

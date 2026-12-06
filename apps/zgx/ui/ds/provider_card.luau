@@ -1520,7 +1520,9 @@ function M.Card(c: CardProps): Node
 			ui.show(function()
 				local a = row:get()
 				return banks(c, a) and (count(a) > 0 or word(a) ~= nil)
-			end, ui.column { w_full = true, rule(), banked(c, row) }),
+			end, function(): Node
+				return ui.column { w_full = true, rule(), banked(c, row) }
+			end),
 		}
 	end, { key = key })
 	-- The foot: the way to add one, or the sign-in in its place, swapped

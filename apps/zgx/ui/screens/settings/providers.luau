@@ -24,6 +24,7 @@ local registry = require("@account/registry")
 local add_agent = require("@app/screens/settings/add_agent")
 local sign_in_terminal = require("@app/screens/settings/sign_in_terminal")
 local cloud = require("@account/cloud")
+local route = require("@app/screens/shell/route")
 
 local M = {}
 
@@ -164,6 +165,13 @@ end
 -- Which of the page's views shows: the agents, the registry ("add"), or
 -- one agent of it ("agent:<id>").
 local view = ui.state("settings_providers_view", "agents")
+local add_requested = ui.state("settings_providers_add_requested", false)
+
+function M.open_add()
+	add_requested:set(true)
+	route.settings(M.ID)
+end
+
 local function go(v: string)
 	local id = string.match(v, "^agent:(.+)$")
 	if id then
@@ -583,7 +591,7 @@ local function more(): Node
 							w_full = true,
 							ui.show(function()
 								return top() ~= a.id
-							end, ds.Settings.Rule()),
+							end, ds.Settings.Rule),
 							ds.ProviderCard.InstallRow({ name = a.name, mark = a.mark :: string, manual = not a.can_install }, function()
 								return row:get().installing
 							end, function()
@@ -1006,7 +1014,7 @@ end
 
 function M.view(): Node
 	-- (Once a visit: a hot reload doesn't ask again.) The page opens on the
-	-- agents; the registry is looked at too, for what it has to add.
+	-- agents or the registry, depending on how the page was opened.
 	visits.once("providers", function()
 		-- (Whether Cloud is on, for its choice.)
 		if cloud.now:peek().phase == "unknown" then
@@ -1014,9 +1022,9 @@ function M.view(): Node
 		end
 		agents.load()
 		registry.load()
-		if view:peek() ~= "agents" then
-			view:set("agents")
-		end
+		local initial = if add_requested:peek() then "add" else "agents"
+		add_requested:set(false)
+		view:set(initial)
 	end)
 	return ui.column {
 		w_full = true,

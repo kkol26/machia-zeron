@@ -312,7 +312,7 @@ mod tests {
             store.clone(),
             DocHostConfig {
                 device_id: "here".into(),
-                default_harness: HarnessId::Mock,
+                default_harness: Some(HarnessId::Mock),
                 // Nothing listens: no connection can succeed or matter.
                 edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:9", "test")),
             },
@@ -410,7 +410,7 @@ mod tests {
             store.clone(),
             DocHostConfig {
                 device_id: "sender".into(),
-                default_harness: HarnessId::Mock,
+                default_harness: Some(HarnessId::Mock),
                 edge: Some(EdgeConfig::with_static_token(&edge, "test")),
             },
         );
@@ -485,7 +485,7 @@ mod tests {
             .unwrap();
         let config = DocHostConfig {
             device_id: "sender".into(),
-            default_harness: HarnessId::Mock,
+            default_harness: Some(HarnessId::Mock),
             edge: Some(EdgeConfig::with_static_token(&edge, "test")),
         };
         // The send's row reached the room (acked) before its host wake goes

@@ -857,6 +857,15 @@ export type Panel = ListProps & {
 	extra: (string | () -> string)?,
 }
 
+function M.file_detail(wide: boolean, width: number, list: (boolean) -> Node, detail: () -> Node): Node
+	if not wide then return list(true) end
+	return ui.row {
+		w_full = true, grow = 1, min_h = 0, gap = "$space.4", items = "stretch",
+		ui.column { w = ui.raw(width, "file list beside a diff"), shrink = 0, min_h = 0, list(false) },
+		ui.column { grow = 1, min_w = 0, min_h = 0, detail() },
+	}
+end
+
 function M.panel(props: Panel): Node
 	-- (What the files add up to, followed as they move.)
 	local totals = ui.computed(function(): { files: number, folders: number, add: number, del: number }

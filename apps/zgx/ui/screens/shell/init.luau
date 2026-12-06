@@ -28,6 +28,7 @@
 -- (the router's own commands).
 
 local ds = require("@ds")
+local locale = require("@ds/locale")
 local material = require("@ds/material")
 local auth = require("@account/auth")
 local activity = require("@app/screens/shell/activity")
@@ -38,6 +39,8 @@ local view = require("@app/screens/shell/view")
 local Links = require("@ds/links")
 local plugin_links = require("@app/screens/shell/plugin_links")
 local MenuAt = require("@ds/menu_at")
+local Lightbox = require("@ds/lightbox")
+local VisualDraft = require("@ds/visual_draft")
 local prefs = require("@app/screens/settings/prefs")
 local fit = require("@app/screens/shell/fit")
 local keys = require("@app/screens/shell/keys")
@@ -45,6 +48,8 @@ local host = require("@app/screens/settings/host")
 -- (The look chosen, applied as it loads.)
 local appearance = require("@app/screens/shell/appearance")
 local motion = require("@ds/motion")
+local scheduled = require("@app/screens/shell/scheduled")
+local tasks = require("@app/screens/shell/tasks")
 
 local TITLE_H = 38
 
@@ -55,6 +60,9 @@ local TITLE_H = 38
 -- one that fails shows so in its place.)
 for _, module in {
 	"@app/screens/shell/sidebar",
+	"@app/screens/shell/assistant",
+	"@app/screens/shell/home_dashboard",
+	"@app/screens/shell/library",
 	"@app/screens/shell/page",
 	"@app/screens/shell/title_bar",
 	"@app/screens/shell/palette",
@@ -73,6 +81,10 @@ end
 local seen_told: string? = nil
 
 return function(): Node
+	Lightbox.visual_target = function()
+		local shared = require("@app/screens/chat/shared")
+		return shared.visual_target()
+	end
 	-- The window's router (screens/shell/route): made with the shell, so
 	-- each load makes it anew where the window was.
 	route.make()
@@ -132,6 +144,7 @@ return function(): Node
 	-- composer, its draft now the new chat's), so a key typed straight after
 	-- is the new chat's, never the one left.
 	runs["shell.new_chat"] = function()
+		view.destination:set("home")
 		route.new_chat()
 		local shared: any = boundary.load("@app/screens/chat/shared")
 		if shared and shared.focus then
@@ -200,6 +213,7 @@ return function(): Node
 		end
 		local at = table.find(ids, route.current:peek().session or "")
 		local i = if at then (at - 1 + by) % #ids + 1 elseif by > 0 then 1 else #ids
+		view.destination:set("home")
 		route.open_session(ids[i])
 	end
 	runs["shell.next_session"] = function()
@@ -289,6 +303,7 @@ return function(): Node
 			local sidebar: any = boundary.load("@app/screens/shell/sidebar")
 			local id = sidebar and sidebar.order:peek()[i]
 			if id then
+				view.destination:set("home")
 				route.open_session(id)
 			end
 		end
@@ -451,6 +466,143 @@ return function(): Node
 				}
 			)
 	end
+	local function workspace_destination_view(): Node
+		return ui.presence(function(): string
+			return view.destination:get()
+		end, function(destination: string): Node
+			if destination == "dashboard" then
+				return boundary.screen(boundary.named("shell.boundary.screen.home_dashboard"), "@app/screens/shell/home_dashboard", function(HomeDashboard): Node
+					return HomeDashboard.View()
+				end)
+			elseif destination == "assistant" then
+				return boundary.screen(boundary.named("shell.boundary.screen.assistant"), "@app/screens/shell/assistant", function(Assistant): Node
+					return Assistant.View()
+				end)
+			elseif destination == "library" then
+				return boundary.screen(boundary.named("shell.boundary.screen.library"), "@app/screens/shell/library", function(Library): Node
+					return Library.View()
+				end)
+			elseif destination == "customizations" then
+				return boundary.screen(boundary.named("shell.boundary.screen.customizations"), "@app/screens/plugins/page", function(PluginsPage): Node
+					return ui.column {
+						id = "customizations-workspace",
+						w_full = true,
+						h_full = true,
+						min_w = 0,
+						min_h = 0,
+						bg = "$zeron.inset.bg",
+						border = 1,
+						border_color = "$zeron.inset.edge",
+						rounded = "$zeron.inset.radius",
+						overflow = "hidden",
+						pointer_events = "auto",
+						PluginsPage.CustomizeTabs(),
+						ui.scroll {
+							w_full = true,
+							h_full = true,
+							grow = 1,
+							min_w = 0,
+							min_h = 0,
+							fade = { 8, 8 },
+							fade_overflow = true,
+							ui.column {
+								id = "settings-page",
+								w_full = true,
+								items = "center",
+								p = "$space.6",
+								PluginsPage.CustomizeView(),
+							},
+						},
+					}
+				end)
+			elseif destination == "scheduled" then
+				return scheduled.Workspace()
+			elseif destination == "tasks" then
+				return tasks.Workspace()
+			elseif destination == "sdlc_matrix" then
+				return boundary.screen(boundary.named("shell.boundary.screen.sdlc_matrix"), "@app/screens/shell/sdlc_matrix", function(SdlcMatrix): Node
+					local pid = view.tool_project:get()
+					local pname: string? = nil
+					if pid then
+						for _, p in sessions.projects:get() do
+							if p.id == pid then
+								pname = p.name
+								break
+							end
+						end
+					end
+					return ui.column {
+						id = "project-sdlc-matrix-workspace",
+						w_full = true,
+						h_full = true,
+						min_w = 0,
+						min_h = 0,
+						bg = "$zeron.inset.bg",
+						border = 1,
+						border_color = "$zeron.inset.edge",
+						rounded = "$zeron.inset.radius",
+						overflow = "hidden",
+						pointer_events = "auto",
+						ui.scroll {
+							w_full = true,
+							h_full = true,
+							grow = 1,
+							min_w = 0,
+							min_h = 0,
+							fade = { 8, 8 },
+							fade_overflow = true,
+							ui.column {
+								w_full = true,
+								max_w = 1040,
+								p = "$space.6",
+								SdlcMatrix.MatrixView {
+									scope = "project",
+									project_id = pid,
+									rules_project_id = pid,
+									project_name = pname,
+									on_back = function()
+										view.open_workspace("home")
+									end,
+								},
+							},
+						},
+					}
+				end)
+			elseif destination == "pull_requests" then
+				return ui.column {
+					id = "global-pull-requests-workspace",
+					w_full = true,
+					h_full = true,
+					p = "$space.5",
+					items = "center",
+					justify = "center",
+					pointer_events = "auto",
+					ds.EmptyState {
+						icon = "pull-request",
+						size = "md",
+						max_w = 560,
+						title = ui.t("shell.workspace.global_pr"),
+						body = ui.t("shell.workspace.global_pr_board_body"),
+						action = {
+							label = ui.t("shell.workspace.browse_pull_requests"),
+							icon = "pull-request",
+							on_click = function()
+								local pages = ui.shared("plugins.pages", {} :: { any }):peek()
+								for _, page in pages do
+									if page.plugin == "github" and page.id == "pulls" then
+										route.plugin_page("github", "pulls")
+										return
+									end
+								end
+								route.settings("plugins")
+							end,
+						},
+					},
+				}
+			end
+			return ui.div {}
+		end, { w_full = true, h_full = true, grow = 1, min_w = 0, min_h = 0 })
+	end
 	local frosted = ui.computed(function(): number
 		return if material.see_through() then 1 else 0
 	end)
@@ -546,17 +698,25 @@ return function(): Node
 				grow = 1,
 				min_h = 0,
 				w_full = true,
-				-- (Settings stand in its place and the page's, under the top bar.)
 				ui.div {
 					h_full = true,
 					shrink = 0,
 					hidden = in_settings,
 					boundary.screen(boundary.named("shell.boundary.screen.sidebar"), "@app/screens/shell/sidebar", function(Sidebar): Node
-						return Sidebar { collapsed = collapsed :: any, limit = sidebar_limit, direct = sidebar_direct, top = 42 }
+						return Sidebar { collapsed = collapsed :: any, limit = sidebar_limit, direct = sidebar_direct, top = 42, workspace = true }
 					end),
 				},
 				boundary.screen(boundary.named("shell.boundary.screen.page"), "@app/screens/shell/page", function(Page): Node
-					return Page { files = files, width = window_w, away = in_settings, settings = settings_view }
+					return Page {
+						files = files,
+						width = window_w,
+						away = in_settings,
+						settings = settings_view,
+						destination = function(): string
+							return view.destination:get()
+						end,
+						destination_view = workspace_destination_view,
+					}
 				end, { pass = true }),
 			},
 			-- The rail, while the sidebar is collapsed: floating over the page at
@@ -583,6 +743,10 @@ return function(): Node
 						return false
 					end,
 					panel_on_home = true,
+					panel_available = function(): boolean
+						-- A session has pane controls in its own header.
+						return view.destination:get() == "home" and route.chat:get().name ~= "session"
+					end,
 				}
 			end, { pass = true }),
 		},
@@ -711,6 +875,7 @@ return function(): Node
 		-- What's said for a moment (a plugin's toast, a notice): over
 		-- everything, once for the window.
 		ds.toast.Host {},
+		VisualDraft.Host(),
 		-- A link's context menu (ds/menu_at: a span has no box to hang
 		-- one from), once for the window.
 		MenuAt.Host {},

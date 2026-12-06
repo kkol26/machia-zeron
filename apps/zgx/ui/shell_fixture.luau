@@ -13,6 +13,21 @@ ds.setup()
 -- them, and private_text's turn hiding on themselves.
 ds.PrivateText.hidden:set(false)
 local sessions = require("@account/sessions")
+-- The shell fixture starts with Atlas selected in the new workspace sidebar.
+-- Tests of the unselected state clear this explicitly, while the rest keep
+-- their existing project-chat starting point.
+local library = require("@app/screens/shell/library")
+library.read = function()
+	return {
+		{ id = "brief", name = "Project brief", kind = "document", source = "created", chat = "b1", chat_title = "Fix the build", created = 2 },
+		{ id = "notes", name = "Research notes", kind = "pdf", source = "attached", chat = "a1", chat_title = "Research", created = 1 },
+	}
+end
+library.scan = function() end
+
+local workspace = require("@app/screens/shell/view")
+workspace.project:set("atlas")
+workspace.project_tool:set("threads")
 -- (Its start as it is, a new chat: not the launch's jump to the latest
 -- session, which its tests drive themselves.)
 require("@app/screens/shell/route").launched:set(true)
@@ -39,6 +54,29 @@ local lanes = require("@app/screens/chat/lanes")
 local split_lanes = ui.state("split_lanes", {} :: { [string]: string })
 local fixture_chats = ui.shared("fixture.chats", {} :: { [string]: any })
 local open_chat = ui.state("fixture_open_chat", "")
+local function resolve_catalog_model(model: string?, harness: string?): (string?, string?)
+	if not model or model == "" then
+		return nil, nil
+	end
+	local cat = store.catalog:peek()
+	local models = if type(cat) == "table" and type(cat.models) == "table" then cat.models else {}
+	for _, m in models do
+		if m.value == model then
+			return m.value, m.label
+		end
+	end
+	local prefix, raw = model:match("^([^/]+)/(.+)$")
+	if prefix and raw then
+		for _, m in models do
+			if m.value == raw and (not harness or harness == "" or m.harness == harness or m.harness == prefix) then
+				return m.value, m.label
+			end
+		end
+		return model, raw
+	end
+	return model, model
+end
+
 local function project(view: any, id: string, lane: boolean)
 	local c = fixture_chats:peek()[id]
 	if not c then
@@ -48,6 +86,29 @@ local function project(view: any, id: string, lane: boolean)
 			local first = view.messages:peek()[1]
 			if not (first and first.id == `{id}-m`) then
 				view.messages:set({ { id = `{id}-m`, role = "assistant", text = `This is {id}` } })
+			end
+		elseif view == store then
+			for _, chat in sessions.now:peek().chats do
+				if chat.id == id then
+					local resolved_model, resolved_label = resolve_catalog_model(chat.model, chat.harness)
+					view.messages:set({})
+					view.draft:set({ id = "", text = "" })
+					view.session:set({
+						id = chat.id,
+						state = "ready",
+						title = chat.title,
+						project = chat.project,
+						device = chat.device,
+						harness = chat.harness,
+						agent = chat.harness,
+						model = resolved_model,
+						model_label = resolved_label,
+						effort = chat.effort,
+						fast = chat.fast,
+						options = chat.options,
+					})
+					return
+				end
 			end
 		end
 		return
@@ -235,11 +296,13 @@ chat_store.send = function(req: any): any
 		end,
 	}
 end
-store.catalog:set({
+local fixture_catalog = {
 	state = "ready",
 	harnesses = { { id = "claude-code", label = "Claude", mark = "claude" } },
 	models = { { value = "opus", label = "Opus", harness = "claude-code" } },
-} :: any)
+}
+store.catalog:set(fixture_catalog :: any)
+store.local_catalog:set(fixture_catalog :: any)
 
 local HOUR = 3600
 local DAY = 24 * HOUR
@@ -320,6 +383,58 @@ local calls = ui.state("calls", "")
 local function note(what: string)
 	table.insert(said, what)
 	calls:set(table.concat(said, ","))
+end
+local fixture_tasks = require("@account/tasks")
+fixture_tasks.approve_proposal = function(project_id, proposal_id, task_ids, remember)
+	return { after = function(_, resolve)
+		note(`approve-task:{project_id}:{proposal_id or ""}:{table.concat(task_ids or {}, ",")}:{tostring(remember == true)}`)
+		resolve({ approvedTaskIds = task_ids })
+	end }
+end
+chat_store.configure = function(id: string, patch: any)
+	note(`configure:{id}:{tostring(patch and patch.model or "")}`)
+	local chat = find(id)
+	if chat and type(patch) == "table" then
+		if patch.harness ~= nil then
+			chat.harness = patch.harness
+		end
+		if patch.model ~= nil then
+			chat.model = patch.model
+		end
+		if patch.effort ~= nil then
+			chat.effort = patch.effort
+		end
+		if patch.fast ~= nil then
+			chat.fast = patch.fast
+		end
+		if patch.options ~= nil then
+			chat.options = patch.options
+		end
+		publish()
+	end
+	local cur = store.session:peek()
+	if cur and cur.id == id and type(patch) == "table" then
+		local updated = table.clone(cur)
+		if patch.harness ~= nil then
+			updated.harness = patch.harness
+			updated.agent = patch.harness
+		end
+		if patch.model ~= nil then
+			local resolved_model, resolved_label = resolve_catalog_model(patch.model, updated.harness)
+			updated.model = resolved_model
+			updated.model_label = resolved_label
+		end
+		if patch.effort ~= nil then
+			updated.effort = patch.effort
+		end
+		if patch.fast ~= nil then
+			updated.fast = patch.fast
+		end
+		if patch.options ~= nil then
+			updated.options = patch.options
+		end
+		store.session:set(updated)
+	end
 end
 
 -- An engine that answers a place when told (`hold_echo`, then `echo`).
@@ -484,8 +599,26 @@ stub.seen = function(id: string)
 		publish()
 	end
 end
-stub.create = function(): any
-	return ui.call("sessions.create", {})
+stub.create = function(req: any): any
+	if not req or not req.id or not req.title then
+		return ui.call("sessions.create", {})
+	end
+	return { after = function(_, ok: any)
+		if not find(req.id) then
+			note(`create:{req.id}`)
+			local harness = if req.config then req.config.harness else nil
+			local raw_model = if req.config then req.config.model else nil
+			local full_model = if harness and raw_model then `{harness}/{raw_model}` else raw_model
+			table.insert(model.chats, {
+				id = req.id, title = req.title, project = req.project, device = req.device or "here",
+				created = 100, updated = os.time(), harness = harness,
+				model = full_model,
+				effort = if req.config then req.config.reasoning else nil,
+			})
+			publish()
+		end
+		ok(req.id)
+	end }
 end
 stub.rename_project = function(id: string, name: string)
 	note(`rename_project:{id}:{name}`)
@@ -1451,6 +1584,24 @@ ui.command {
 		publish()
 	end,
 }
+ui.command {
+	id = "delegated_sidebar_tasks",
+	title = "Tidy the tests has delegated tasks",
+	run = function()
+		(model :: any).children = {
+			a3 = {
+				{ id = "task-a", parent = "a3", title = "Split the slow suite", device = "mac", updated = NOW - 40, created = NOW - HOUR, agent = "claude", child_kind = "subagent", status = "working", model = "opus-5.5" },
+				{ id = "task-b", parent = "a3", title = "Run the suite again", device = "mac", updated = NOW - 50, created = NOW - HOUR, agent = "openai", child_kind = "side", status = "done" },
+				{ id = "scratch", parent = "a3", title = "Scratch chat", device = "mac", updated = NOW - 60, created = NOW - HOUR, agent = "openai" },
+			},
+			["task-a"] = {
+				{ id = "task-c", parent = "task-a", title = "Time each test", device = "mac", updated = NOW - 70, created = NOW - HOUR, agent = "openai", child_kind = "subagent" },
+			},
+		}
+		publish()
+	end,
+}
+
 -- Atlas crowded: six more sessions under its three, older than them
 -- ("Atlas 1" the newest), so it shows its first five and "Show 4 more".
 ui.command {
@@ -1705,5 +1856,89 @@ end)
 -- The theme, for captures (as ui/chat_fixture.luau's).
 ui.command { id = "theme_light", title = "Light theme", run = function() ui.theme.follow_system(false); ui.theme.current:set("zeron-light") end }
 ui.command { id = "theme_dark", title = "Dark theme", run = function() ui.theme.follow_system(false); ui.theme.current:set("zeron-dark") end }
+ui.command {
+	id = "workspace_plugin_page",
+	title = "Open the GitHub pull requests page",
+	run = function()
+		ui.shared("plugins.pages", {} :: { any }):set({ { plugin = "github", id = "pull-requests", title = "Pull requests", icon = "pull-request" } })
+		local route = require("@app/screens/shell/route")
+		route.plugin_page("github", "pull-requests")
+	end,
+}
+ui.command {
+	id = "workspace_plugin_catalog",
+	title = "Publish installed plugins",
+	run = function()
+		local plugins = require("@app/screens/plugins/state") :: any
+		plugins.check_updates = function(): any return nil end
+		plugins.now:set({
+			state = "ready",
+			list = { { id = "github", name = "GitHub", author = { kind = "zeron" }, version = "1", status = "on", builtin = true } },
+		})
+	end,
+}
+ui.command {
+	id = "usage_providers",
+	title = "Seed enabled agents with active usage windows",
+	run = function()
+		local agents = require("@account/agents") :: any
+		local now = os.time()
+		local seeded = {
+			state = "ready",
+			list = {
+				{
+					id = "claude-code",
+					name = "Claude Code",
+					mark = "claude",
+					installed = true,
+					can_install = true,
+					enabled = true,
+					version = "1.0.0",
+					installing = false,
+					login = "idle",
+					accounts = {
+						{
+							id = "claude-1",
+							email = "alex@example.test",
+							plan = "Max",
+							session = 0.38,
+							week = 0.12,
+							active = true,
+							session_resets = now + 3 * 3600 + 15 * 60,
+							week_resets = now + 4 * 86400 + 2 * 3600,
+						},
+					},
+				},
+				{
+					id = "codex",
+					name = "Codex",
+					mark = "openai",
+					installed = true,
+					can_install = true,
+					enabled = true,
+					version = "1.0.0",
+					installing = false,
+					login = "idle",
+					accounts = {
+						{
+							id = "codex-1",
+							email = "sam@example.test",
+							plan = "Plus",
+							session = 0.86,
+							week = 0.25,
+							active = true,
+							session_resets = now + 45 * 60,
+							week_resets = now + 2 * 86400,
+						},
+					},
+				},
+			},
+		}
+		agents.load = function()
+			agents.now:set(seeded)
+		end
+		agents.now:set(seeded)
+	end,
+}
 local shell = require("@app/screens/shell")
 return shell()

@@ -5,7 +5,7 @@
 
 -- How wide node `id` stands now (its line in the tree).
 local function width(app: any, id: string): number
-	for line in app:tree("#shell"):gmatch("[^\n]+") do
+	for line in app:tree(id):gmatch("[^\n]+") do
 		if line:find(" " .. id, 1, true) then
 			return tonumber(line:match(" %-?%d+,%-?%d+ (%d+)x%d+")) or 0
 		end
@@ -63,11 +63,11 @@ test("with motion reduced, the panel opens and closes at once", function()
 	app:click('#shell-sidebar >> role:button "Write the docs"')
 	app:frames(20)
 	local shut, opened = lands_at_once(app, "#shell-files", function()
-		app:click('#titlebar >> role:button "Panel"')
+		app:command("shell.toggle_files")
 	end)
 	expect(opened > 300).to_be(true)
 	local _, closed = lands_at_once(app, "#shell-files", function()
-		app:click('#titlebar >> role:button "Panel"')
+		app:command("shell.toggle_files")
 	end)
 	expect(closed).to_be(shut)
 end)

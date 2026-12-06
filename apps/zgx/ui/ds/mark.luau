@@ -26,6 +26,22 @@ export type Name =
 	| "provider-gemini"
 	| "provider-xai"
 	| "provider-deepseek"
+	| "maker-minimax"
+	| "maker-moonshotai"
+	| "maker-zhipuai"
+	| "maker-xiaomi"
+	| "maker-alibaba"
+	| "maker-mistral"
+	| "maker-meta"
+	| "maker-reflection"
+	| "maker-stepfun"
+	| "maker-poolside"
+	| "maker-tencent"
+	| "maker-thinkingmachines"
+	| "maker-meituan"
+	| "maker-arcee"
+	| "maker-inclusionai"
+	| "maker-recursive"
 	| "nvidia"
 	| "moondream"
 	| "cohere"
@@ -47,6 +63,22 @@ local FILES: { [Name]: string } = {
 	["provider-gemini"] = "provider-gemini",
 	["provider-xai"] = "provider-xai",
 	["provider-deepseek"] = "provider-deepseek",
+	["maker-minimax"] = "maker-minimax",
+	["maker-moonshotai"] = "maker-moonshotai",
+	["maker-zhipuai"] = "maker-zhipuai",
+	["maker-xiaomi"] = "maker-xiaomi",
+	["maker-alibaba"] = "maker-alibaba",
+	["maker-mistral"] = "maker-mistral",
+	["maker-meta"] = "maker-meta",
+	["maker-reflection"] = "maker-reflection",
+	["maker-stepfun"] = "maker-stepfun",
+	["maker-poolside"] = "maker-poolside",
+	["maker-tencent"] = "maker-tencent",
+	["maker-thinkingmachines"] = "maker-thinkingmachines",
+	["maker-meituan"] = "maker-meituan",
+	["maker-arcee"] = "maker-arcee",
+	["maker-inclusionai"] = "maker-inclusionai.png",
+	["maker-recursive"] = "maker-recursive-light.png",
 	-- Speech models' makers (Settings → Voice).
 	nvidia = "nvidia-mark",
 	moondream = "moondream-mark",
@@ -67,6 +99,20 @@ local MONO: { [Name]: boolean } = {
 	["provider-gemini"] = true,
 	["provider-xai"] = true,
 	["provider-deepseek"] = true,
+	["maker-minimax"] = true,
+	["maker-moonshotai"] = true,
+	["maker-zhipuai"] = true,
+	["maker-xiaomi"] = true,
+	["maker-alibaba"] = true,
+	["maker-mistral"] = true,
+	["maker-meta"] = true,
+	["maker-reflection"] = true,
+	["maker-stepfun"] = true,
+	["maker-poolside"] = true,
+	["maker-tencent"] = true,
+	["maker-thinkingmachines"] = true,
+	["maker-meituan"] = true,
+	["maker-arcee"] = true,
 }
 
 local RegistryMark = require("@self/registry_mark")
@@ -90,6 +136,14 @@ end
 -- it's one ink and `tint` is given.
 local function picture(name: Name, side: number, tint: string?): Node
 	local src = file(name)
+	if name == "maker-recursive" and tint then
+		return ui.image {
+			src = function(): string
+				return if string.find(ui.theme.kind(), "dark", 1, true) then "assets/icons/maker-recursive-dark.png" else src
+			end,
+			w = side, h = side, shrink = 0, fit = "contain",
+		}
+	end
 	if string.sub(src, -4) == ".png" then
 		return ui.image { src = src, w = side, h = side, shrink = 0, fit = "contain" }
 	end

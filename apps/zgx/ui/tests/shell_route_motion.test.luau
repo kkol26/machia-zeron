@@ -15,7 +15,7 @@ local function eventually(app: any, ok: () -> boolean, ms: number?): boolean
 end
 
 local function panel_width(app: any): number
-	for line in app:tree("#shell"):gmatch("[^\n]+") do
+	for line in app:tree("#shell-files"):gmatch("[^\n]+") do
 		if line:find(" #shell-files", 1, true) then
 			return tonumber(line:match(" %-?%d+,%-?%d+ (%d+)x%d+")) or 0
 		end
@@ -52,7 +52,7 @@ test("switching to a chat with its panel open or closed lands at once, no step",
 	local app = open()
 	show_chat(app, "Fix the build")
 	app:frames(20)
-	app:click('#titlebar >> role:button "Panel"')
+	app:command("shell.toggle_files")
 	local open_w = settled(app)
 	expect(open_w > 300).to_be(true)
 	-- To a chat whose panel is closed: gone on the first frame.
@@ -76,12 +76,12 @@ test("the person's own toggle of the panel still eases open and shut", function(
 	local app = open()
 	show_chat(app, "Fix the build")
 	app:frames(20)
-	app:click('#titlebar >> role:button "Panel"')
+	app:command("shell.toggle_files")
 	app:frames(3)
 	local mid = panel_width(app)
 	local open_w = settled(app)
 	expect(mid > 0 and mid < open_w).to_be(true)
-	app:click('#titlebar >> role:button "Panel"')
+	app:command("shell.toggle_files")
 	app:frames(3)
 	local closing = panel_width(app)
 	expect(closing > 0 and closing < open_w).to_be(true)
@@ -100,7 +100,7 @@ test("arriving at a chat whose panel is open at a chosen width, it's that width 
 	app:frames(30)
 	show_chat(app, "Fix the build")
 	app:frames(20)
-	app:click('#titlebar >> role:button "Panel"')
+	app:command("shell.toggle_files")
 	settled(app)
 	-- Keyed narrower: a width chosen.
 	app:click('#shell-chats >> role:slider "Resize files"')
@@ -134,7 +134,7 @@ test("arriving after the window resized on a chat with no panel, the panel stand
 	app:frames(30)
 	show_chat(app, "Fix the build")
 	app:frames(20)
-	app:click('#titlebar >> role:button "Panel"')
+	app:command("shell.toggle_files")
 	settled(app)
 	app:click('#shell-chats >> role:slider "Resize files"')
 	for _ = 1, 4 do
@@ -173,7 +173,8 @@ end)
 -- src/route_motion_tests.rs reads that.)
 -- (Its width while it's laid out: shut, the panel leaves layout.)
 local function width_of(app: any, id: string): number?
-	for line in app:tree("#shell"):gmatch("[^\n]+") do
+	if not app:has(`#{id}`) then return nil end
+	for line in app:tree(`#{id}`):gmatch("[^\n]+") do
 		if line:find(` #{id} `, 1, true) and not line:find(" hidden", 1, true) then
 			return tonumber(line:match(" %-?%d+,%-?%d+ (%d+)x%d+"))
 		end
@@ -185,8 +186,8 @@ test("the panel's content keeps one width as the panel opens and closes, follows
 	show_chat(app, "Fix the build")
 	app:frames(20)
 	-- Each width `id` takes over a step's frames, in order, once each.
-	local function widths(click: string, ids: { string }): { [string]: { number } }
-		app:click(click)
+	local function widths(click: string?, ids: { string }): { [string]: { number } }
+		if click then app:click(click) else app:command("shell.toggle_files") end
 		local seen: { [string]: { number } } = {}
 		for _ = 1, 30 do
 			app:frames(1)
@@ -207,7 +208,7 @@ test("the panel's content keeps one width as the panel opens and closes, follows
 		return list[1]
 	end
 	local CONTENT, PAGE = "shell-files-content", "shell-page-room"
-	local opening = widths('#titlebar >> role:button "Panel"', { CONTENT, PAGE })
+	local opening = widths(nil, { CONTENT, PAGE })
 	local rest = one(opening, CONTENT, "opening")
 	-- (The page beside it follows its edge, as upstream chose: #1207.)
 	expect(#opening[PAGE] > 4).to_be(true)
@@ -233,12 +234,12 @@ test("the panel's content keeps one width as the panel opens and closes, follows
 	local collapsing = widths("#panel-expand", { CONTENT, PAGE })
 	follows(collapsing, "collapsing", wide, rest)
 	expect(one(collapsing, PAGE, "collapsing")).to_be(beside)
-	local closing = widths('#titlebar >> role:button "Panel"', { CONTENT })
+	local closing = widths(nil, { CONTENT })
 	expect(one(closing, CONTENT, "closing")).to_be(rest)
 	expect(panel_width(app)).to_be(0)
 	expect(width_of(app, CONTENT)).to_be_nil()
 	-- Closed from expanded: at the wide width it showed.
-	widths('#titlebar >> role:button "Panel"', { CONTENT })
+	widths(nil, { CONTENT })
 	widths("#panel-expand", { CONTENT })
-	expect(one(widths('#titlebar >> role:button "Panel"', { CONTENT }), CONTENT, "closing expanded")).to_be(wide)
+	expect(one(widths(nil, { CONTENT }), CONTENT, "closing expanded")).to_be(wide)
 end)

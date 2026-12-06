@@ -36,7 +36,7 @@ pub struct EngineAgentHost {
     /// composer's do.
     pub doc_host: crate::DocHost,
     /// What a new chat runs when a plugin names no harness.
-    pub default_harness: HarnessId,
+    pub default_harness: Option<HarnessId>,
 }
 
 impl AgentHost for EngineAgentHost {
@@ -173,6 +173,6 @@ impl AgentHost for EngineAgentHost {
     }
 
     fn default_harness(&self) -> Option<HarnessId> {
-        Some(self.default_harness)
+        self.default_harness.or_else(|| self.registry.first_available())
     }
 }

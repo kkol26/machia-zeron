@@ -13,6 +13,9 @@ local function box(app: any, target: string): { x: number, w: number, y: number 
 end
 
 local function open(app: any, title: string)
+	local project = if title == "Ship the release" or title == "Answer the review" then "borealis" else "atlas"
+	app:click(`#workspace-project-{project}`)
+	app:frames(20)
 	app:click(`#shell-sidebar >> role:button "{title}"`)
 	app:frames(30)
 end
@@ -80,7 +83,7 @@ local function page_takes_clicks(app: any)
 	end
 	expect(focused).to_contain("textbox")
 	app:click('#chat-composer-dock >> role:button "Model"')
-	expect(app:wait(".dropdown-fold", { timeout_ms = 5000 })).to_be(true)
+	expect(app:wait('.dropdown-panel >> role:textbox ~"Search"', { timeout_ms = 5000 })).to_be(true)
 	app:key("Escape")
 	app:frames(30)
 end
@@ -153,7 +156,7 @@ test("an open panel stands beside settings, and its toggle closes it there", fun
 	app:resize(1400, 800)
 	app:frames(30)
 	open(app, "Fix the build")
-	app:click('#titlebar >> role:button "Panel"')
+	app:command("shell.toggle_files")
 	app:frames(60)
 	local panel = box(app, "#shell-files")
 	app:command("shell.settings")
@@ -199,7 +202,7 @@ end)
 
 test("each tab opened is in view, with the panel open and the strip narrow", function()
 	local app = all_open()
-	app:click('#titlebar >> role:button "Panel"')
+	app:command("shell.toggle_files")
 	app:frames(60)
 	-- (By the keys: with two panes and the panel, the sidebar has stepped aside.)
 	local function go(id: string)
@@ -229,7 +232,7 @@ end)
 test("the panel opening keeps the tab showing in view as the strip narrows", function()
 	local app = all_open()
 	in_view(app, "b2")
-	app:click('#titlebar >> role:button "Panel"')
+	app:command("shell.toggle_files")
 	app:frames(60)
 	in_view(app, "b2")
 	expect(app:error()).to_be_nil()

@@ -1,5 +1,6 @@
 //! Credential bytes are hashed locally and never included in diagnostics or disk catalogs.
 use crate::{HarnessError, ModelContext};
+use base64::Engine as _;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use zeron_proto::HarnessId;
@@ -18,7 +19,10 @@ pub(crate) fn context(
 ) -> Result<ModelContext, HarnessError> {
     let home = crate::executable::home_or_current_dir();
     let files = match id {
-        HarnessId::Codex => vec![root("CODEX_HOME", home.join(".codex")).join("auth.json")],
+        // Codex's `auth.json` is hashed by stable account identity below so
+        // in-place OAuth token refreshes and `last_refresh` writes during
+        // model discovery never invalidate an in-flight refresh or disk cache.
+        HarnessId::Codex => vec![],
         HarnessId::ClaudeCode => {
             let root = root("CLAUDE_CONFIG_DIR", home.join(".claude"));
             vec![root.join("settings.json"), root.join(".credentials.json")]
@@ -120,6 +124,12 @@ pub(crate) fn context(
         );
     }
     hash_files(&mut hash, files.iter().chain(extra))?;
+    if id == HarnessId::Codex {
+        hash_codex_auth(
+            &mut hash,
+            &root("CODEX_HOME", home.join(".codex")).join("auth.json"),
+        )?;
+    }
     if id == HarnessId::Antigravity
         && let Ok(root) = crate::acp::antigravity_home()
     {
@@ -188,6 +198,95 @@ fn hash_files<'a>(
             }
             Err(e) => return Err(e.into()),
         }
+    }
+    Ok(())
+}
+
+fn optional_field(hash: &mut Sha256, value: Option<&str>) {
+    match value {
+        Some(v) => {
+            hash.update([1]);
+            field(hash, v.as_bytes());
+        }
+        None => hash.update([0]),
+    }
+}
+
+fn non_empty_str<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    value
+        .get(key)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+}
+
+fn jwt_payload(token: &str) -> Option<serde_json::Value> {
+    let payload = token.split('.').nth(1)?.trim_end_matches('=');
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Hash Codex's `auth.json` by stable account identity (`OPENAI_API_KEY`,
+/// `account_id`, `user_id`, `chatgpt_plan_type`, `auth_mode`) rather than
+/// volatile OAuth `access_token`/`refresh_token`/`last_refresh` bytes so an
+/// in-place token refresh during model discovery never falsely invalidates an
+/// in-flight catalog refresh or the persisted disk catalog.
+fn hash_codex_auth(hash: &mut Sha256, path: &Path) -> Result<(), HarnessError> {
+    field(hash, b"codex-auth-identity");
+    field(hash, path.as_os_str().as_encoded_bytes());
+    match crate::bounded_file::read(path, MAX_HASHED_FILE) {
+        Ok(bytes) => {
+            if let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                let auth_mode = non_empty_str(&doc, "auth_mode");
+                let api_key = non_empty_str(&doc, "OPENAI_API_KEY");
+                let tokens = doc.get("tokens");
+                let claims: Vec<serde_json::Value> = tokens
+                    .into_iter()
+                    .flat_map(|t| [non_empty_str(t, "id_token"), non_empty_str(t, "access_token")])
+                    .flatten()
+                    .filter_map(jwt_payload)
+                    .collect();
+                let auth_claim = |key: &str| -> Option<String> {
+                    claims.iter().find_map(|c| {
+                        c.get("https://api.openai.com/auth")
+                            .and_then(|auth| non_empty_str(auth, key))
+                            .map(str::to_owned)
+                    })
+                };
+                let account_id = tokens
+                    .and_then(|t| non_empty_str(t, "account_id"))
+                    .map(str::to_owned)
+                    .or_else(|| auth_claim("chatgpt_account_id"));
+                let user_id = auth_claim("chatgpt_user_id").or_else(|| {
+                    claims
+                        .iter()
+                        .find_map(|c| non_empty_str(c, "sub").map(str::to_owned))
+                });
+                let plan_type = auth_claim("chatgpt_plan_type");
+                if api_key.is_some() || account_id.is_some() || user_id.is_some() {
+                    hash.update([1]);
+                    optional_field(hash, auth_mode);
+                    optional_field(hash, api_key);
+                    optional_field(hash, account_id.as_deref());
+                    optional_field(hash, user_id.as_deref());
+                    optional_field(hash, plan_type.as_deref());
+                    return Ok(());
+                }
+            }
+            hash.update([3]);
+            field(hash, &bytes);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => hash.update([0]),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::InvalidInput | std::io::ErrorKind::FileTooLarge
+            ) =>
+        {
+            hash.update([4]);
+        }
+        Err(e) => return Err(e.into()),
     }
     Ok(())
 }
@@ -337,6 +436,135 @@ mod tests {
         // Signing out (both files removed) returns to signed_out hash.
         std::fs::remove_file(dir.path().join("antigravity-oauth-token")).unwrap();
         std::fs::remove_file(dir.path().join("acp_token.json")).unwrap();
+        assert_eq!(key(), signed_out);
+    }
+
+    #[test]
+    fn codex_auth_hash_is_stable_across_token_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("auth.json");
+        let key = || {
+            let mut hash = Sha256::new();
+            hash_codex_auth(&mut hash, &file).unwrap();
+            format!("{:x}", hash.finalize())
+        };
+        let jwt = |claims: serde_json::Value| {
+            let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(r#"{"alg":"none","typ":"JWT"}"#);
+            let payload =
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
+            format!("{header}.{payload}.sig")
+        };
+
+        let signed_out = key();
+
+        let write_oauth = |account_id: &str,
+                           user_id: &str,
+                           plan: &str,
+                           access: &str,
+                           refresh: &str,
+                           exp: u64,
+                           last_refresh: &str| {
+            let id_token = jwt(serde_json::json!({
+                "sub": user_id,
+                "exp": exp,
+                "iat": exp - 3600,
+                "https://api.openai.com/auth": {
+                    "chatgpt_account_id": account_id,
+                    "chatgpt_user_id": user_id,
+                    "chatgpt_plan_type": plan,
+                }
+            }));
+            std::fs::write(
+                &file,
+                serde_json::json!({
+                    "auth_mode": "chatgpt",
+                    "OPENAI_API_KEY": null,
+                    "tokens": {
+                        "id_token": id_token,
+                        "access_token": access,
+                        "refresh_token": refresh,
+                        "account_id": account_id,
+                    },
+                    "last_refresh": last_refresh,
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+
+        write_oauth(
+            "acct-1",
+            "user-1",
+            "plus",
+            "access-1",
+            "refresh-1",
+            1700000000,
+            "2026-11-28T00:00:00Z",
+        );
+        let oauth_hash = key();
+        assert_ne!(oauth_hash, signed_out);
+
+        // In-place token refresh + rotated refresh_token + updated last_refresh
+        // + new id_token exp/iat for the same account and plan keeps the same hash.
+        write_oauth(
+            "acct-1",
+            "user-1",
+            "plus",
+            "access-2-refreshed",
+            "refresh-2-rotated",
+            1700003600,
+            "2026-11-28T01:00:00Z",
+        );
+        assert_eq!(
+            key(),
+            oauth_hash,
+            "token refresh for the same account/plan must keep the same hash"
+        );
+
+        // Changing plan tier invalidates immediately.
+        write_oauth(
+            "acct-1",
+            "user-1",
+            "pro",
+            "access-2-refreshed",
+            "refresh-2-rotated",
+            1700003600,
+            "2026-11-28T01:00:00Z",
+        );
+        assert_ne!(key(), oauth_hash, "plan change must invalidate");
+
+        // Switching account_id / user_id invalidates immediately.
+        write_oauth(
+            "acct-2",
+            "user-2",
+            "plus",
+            "access-3",
+            "refresh-3",
+            1700003600,
+            "2026-11-28T01:00:00Z",
+        );
+        assert_ne!(key(), oauth_hash, "different account must invalidate");
+
+        // Switching to API key auth and changing the API key both invalidate.
+        std::fs::write(
+            &file,
+            serde_json::json!({ "auth_mode": "apikey", "OPENAI_API_KEY": "sk-one" }).to_string(),
+        )
+        .unwrap();
+        let api_key_hash = key();
+        assert_ne!(api_key_hash, signed_out);
+        assert_ne!(api_key_hash, oauth_hash);
+
+        std::fs::write(
+            &file,
+            serde_json::json!({ "auth_mode": "apikey", "OPENAI_API_KEY": "sk-two" }).to_string(),
+        )
+        .unwrap();
+        assert_ne!(key(), api_key_hash, "different API key must invalidate");
+
+        // Signing out returns to the signed_out hash.
+        std::fs::remove_file(&file).unwrap();
         assert_eq!(key(), signed_out);
     }
 

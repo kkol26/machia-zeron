@@ -154,7 +154,7 @@ function M.Page(props: PageProps): Node
 				gap = "$space.1",
 				ui.text { props.title, heading = 1, text_size = "$font.size.xl", line_height = "$font.line.xl", weight = "$font.weight.semibold", color = "$text.primary" },
 				if props.description
-					then ui.text { props.description, text_size = "$font.size.md", line_height = 20, color = "$text.secondary", wrap = true }
+					then ui.text { props.description, text_size = "$font.size.md", line_height = "$font.line.md", color = "$text.secondary", wrap = true }
 					else nil,
 			},
 			if props.trail and props.trail_top
@@ -309,7 +309,7 @@ function M.Each(list: State<{ any }>, row: (item: any, i: number, now: State<any
 						function(): boolean
 							return not first(item)
 						end,
-						M.Rule()
+						M.Rule
 					),
 					if opts.wash then CatalogRow { row = row(item, i, now) } else row(item, i, now),
 				}
@@ -371,7 +371,7 @@ function M.EachList(list: State<{ any }>, row: (item: any, i: State<number>, now
 							function(): boolean
 								return i:get() > 1
 							end,
-							M.Rule()
+							M.Rule
 						),
 						row(item, i, now),
 					}
@@ -628,7 +628,7 @@ end
 -- (A list given as a table may name its rows and headings with messages,
 -- `ui.t`; one from a state or a function names them with strings, read
 -- from messages there: a state holds no message.)
-export type NavItem = { value: any?, label: (string | Message)?, icon: Icon.Name?, tile: { label: string, hue: string?, svg: string? }?, heading: (string | Message)?, class: string? }
+export type NavItem = { value: any?, label: (string | Message)?, icon: Icon.Name?, lead: Node?, tile: { label: string, hue: string?, svg: string? }?, heading: (string | Message)?, class: string? }
 export type NavProps = {
 	value: State<any>,
 	-- (A state or a function for pages that come and go: each row stays its
@@ -705,7 +705,8 @@ function M.Nav(props: NavProps): Node
 						props.value:set(item.value)
 					end
 				end,
-				if item.tile
+				if item.lead then item.lead
+					elseif item.tile
 					then Tile {
 						label = item.tile.label,
 						-- (Its own icon, a glyph on the quiet wash; else its initial on its hue.)
@@ -969,7 +970,7 @@ function M.Catalog(props: CatalogProps): Node
 				w_full = true,
 				ui.show(function(): boolean
 					return not first(item)
-				end, M.Rule()),
+				end, M.Rule),
 				CatalogRow { row = props.row(item, i, now) },
 			}
 		end, { key = key, w_full = true })

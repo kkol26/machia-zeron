@@ -31,18 +31,27 @@ alone is not enough.
 
 ### Desktop app (`apps/zgx`)
 
-Build the engine from the repository root, then run `apps/zgx`:
+Build the engine from the repository root, then launch the development desktop
+from `apps/zgx`:
 
 ```powershell
-cargo build -p zeron --bin zeron-engine
+cargo build --locked -p zeron --bin zeron-engine
 cd apps/zgx
-cargo run --release              # intro / onboarding / main window (staging by default)
-cargo run --release -- gallery   # design-system workbench
+cargo run --locked -- main
 ```
 
+The development build uses staging and watches `apps/zgx/ui`. Saving a Luau
+file reloads the interface in the running window. Rust changes require a
+rebuild. Run without `main` to follow the normal startup and onboarding flow,
+or pass `gallery` for the design-system workbench.
+
+Closing the main window hides it in the Windows notification area while the
+app and its file watchers keep running. Select the Machia icon to reopen the
+window, or right-click it and choose **Quit Machia** before a Rust rebuild.
+Windows may place the icon under **Show hidden icons**.
+
 For a release-style build of the ZGX binary (production identity, no staging
-endpoints): `cargo build --release --locked --features beta` inside `apps/zgx`.
-Close the app before rebuilding.
+endpoints), run `cargo build --release --locked --features beta` inside `apps/zgx`.
 
 ### Engine / headless CLI (`apps/zeron`)
 

@@ -45,6 +45,8 @@
 --   TabStrip.keys(id, list, go, ref_of)   a tab's `on_key`: arrows, Home, End
 
 local motion = require("@self/motion")
+local Icon = require("@self/icon")
+local IconButton = require("@self/icon_button").IconButton
 
 -- A node id from a strip's key: "panel_tab" gives "panel-tab-…".
 local function id_of(key: string, what: string): string
@@ -84,6 +86,48 @@ function M.Wash(lit: () -> boolean): Node
 		bg = "$hover",
 		pointer_events = "none",
 		opacity = motion.tween(on, motion.hover()),
+	}
+end
+
+type CloseSlotProps = {
+	hovered: State<boolean>,
+	size: number,
+	label: Label,
+	tooltip: (() -> string)?,
+	on_close: () -> (),
+	status: (() -> string?)?,
+	render_status: ((string) -> Node)?,
+}
+
+-- Keep the space for the close button so hovering over a tab leaves the strip in place.
+function M.CloseSlot(props: CloseSlotProps): Node
+	return ui.row {
+		w = props.size,
+		h = props.size,
+		shrink = 0,
+		items = "center",
+		justify = "center",
+		ui.presence(function(): string
+			if props.hovered:get() then return "close" end
+			return (if props.status then props.status() else nil) or ""
+		end, function(which: string): Node
+			if which == "close" then
+				return IconButton {
+					label = props.label,
+					tooltip = if props.tooltip then props.tooltip() else nil,
+					tooltip_side = "bottom",
+					size = "sm",
+					tone = "quiet",
+					w = props.size,
+					h = props.size,
+					rounded = "$radius.sm",
+					on_click = props.on_close,
+					Icon { name = "close", size = 12 },
+				}
+			end
+			if which ~= "" and props.render_status then return props.render_status(which) end
+			return ui.div {}
+		end, { shrink = 0 }),
 	}
 end
 
@@ -537,11 +581,13 @@ function M.new(props: Props)
 		end),
 	}
 
-	function self.Frame(scroll: Node): Node
+	function self.Frame(scroll: Node, width: (() -> number)?, shrink: boolean?): Node
 		return ui.row {
 			ref = frame,
 			relative = true,
-			grow = 1,
+			w = width,
+			grow = if width then 0 else 1,
+			shrink = if shrink then 1 else nil,
 			min_w = 0,
 			h = props.h,
 			items = "center",

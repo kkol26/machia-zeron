@@ -48,6 +48,7 @@ local UserMessage = require("@self/user_message")
 local Lightbox = require("@self/lightbox")
 local ReplyPicture = require("@self/reply_picture")
 local Visual = require("@self/visual")
+local SubtaskProposal = require("@self/subtask_proposal")
 local Activity = require("@self/activity")
 local Delegation = require("@self/delegation")
 local tree_line = require("@self/tree_line")
@@ -61,6 +62,8 @@ local SelectionMenu = require("@self/selection_menu")
 local Rail = require("@self/rail")
 local motion = require("@self/motion")
 local locale = require("@self/locale")
+local Button = require("@self/button")
+local TextArea = require("@self/text_area")
 
 export type Tool = Activity.Tool
 export type Message = {
@@ -72,6 +75,7 @@ export type Message = {
 	-- turn starts, as a native subagent's return shows nothing.)
 	role: "user" | "assistant" | "switch" | "wake",
 	text: string,
+	original_prompt: string?,
 	-- A person's: what came with it.
 	attachments: { UserMessage.Attachment }?,
 	-- When it was sent, or a reply settled ("Jul 1, 4:12 PM"), and the
@@ -104,6 +108,7 @@ export type Message = {
 	-- ("failed", to send again). The line under it says so at once, in its
 	-- reply's place.
 	waiting: ("sending" | "working" | "failed")?,
+	here: boolean?,
 	since: number?,
 	-- Its blocks laid out compact (Settings' compact transcript): its work
 	-- folded into one group, the reply it ends on shown.
@@ -136,6 +141,9 @@ export type Props = {
 	on_attach: ((q: Quote.Quote) -> ())?,
 	-- A prompt that wasn't delivered, sent again (by its id).
 	on_retry: ((id: string) -> ())?,
+	on_dismiss_failed: ((id: string) -> ())?,
+	can_edit_prompt: (() -> boolean)?,
+	on_edit_prompt: ((message: Message, edited: string) -> any)?,
 	-- What an unfinished turn's foot says in its working word's place, when
 	-- there's no turn to speak of (its host gone, its machine asleep): the
 	-- caller's, for a message (nil: the working word). `sending`: a prompt
@@ -163,6 +171,8 @@ export type Props = {
 	measure: (number | () -> number)?,
 	-- Its rows' inset each side, in points; by default the theme's.
 	side: number?,
+	-- Horizontal shift applied to the centred conversation column (points).
+	shift_x: (() -> number)?,
 	-- How far over what floats at its foot its fade starts. (A fade's first fifth
 	-- hardly shows: this has it show from where it should start.)
 	fade_lead: number?,
@@ -203,6 +213,9 @@ export type Props = {
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
 	-- What pressing `Message from Chat` does: opens that chat beside this one.
 	open_sender: ((chat: string, title: string) -> ())?,
+	-- Opening the project Kanban task board (from an inline subtask proposal card).
+	on_open_task_board: ((project_id: string, task_id: string?) -> ())?,
+	on_open_project_sdlc: ((project_id: string) -> ())?,
 	-- Those links' context menus where they aren't the web's (ds/markdown's
 	-- `link_menu`).
 	link_menu: ((target: string) -> { Markdown.LinkEntry }?)?,
@@ -337,7 +350,7 @@ local LANE_TOP = 8
 -- holding only those, not a state per message.
 local COPIED = ui.state("transcript_copied", {} :: { [string]: boolean })
 
-local function strip(m: Message, row: State<Message>, hovered: () -> boolean): Node
+local function strip(m: Message, row: State<Message>, hovered: () -> boolean, edit: (() -> ())?, can_edit: (() -> boolean)?): Node
 	local mine = m.role == "user"
 	local function set_copied(on: boolean)
 		local all = table.clone(COPIED:peek())
@@ -418,6 +431,13 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
 						},
 					}
 				),
+				if edit and can_edit then ui.show(can_edit, Button {
+					label = locale.t("ds.transcript.edit_prompt"),
+					tooltip = locale.s("ds.transcript.edit_prompt"),
+					icon = true, size = "xs", tone = "ghost",
+					on_click = edit,
+					Icon { name = "pen", size = 14 },
+				}) else nil,
 				-- Where plugins add a message's actions: beside Copy.
 				ui.row { hook = "chat.message.actions", gap = "$space.2", items = "center" },
 			}
@@ -630,7 +650,7 @@ end
 -- word and clock, as Zeron's working trailer (transcript.rs); not
 -- delivered, a line to send it again. The reply's own row takes over once
 -- it comes.
-local function waiting_line(row: State<Message>, on_retry: ((id: string) -> ())?, turn_state: ((m: Message, sending: boolean) -> TurnLine?)?): Node
+local function waiting_line(row: State<Message>, on_retry: ((id: string) -> ())?, turn_state: ((m: Message, sending: boolean) -> TurnLine?)?, dismiss: ((id: string) -> ())?): Node
 	local function said(): TurnLine?
 		local m = row:get()
 		return if turn_state and m.waiting and m.waiting ~= "failed" then turn_state(m, m.waiting == "sending") else nil
@@ -677,26 +697,26 @@ local function waiting_line(row: State<Message>, on_retry: ((id: string) -> ())?
 			}
 		end
 		if kind == "failed" then
-			return ui.button {
-				label = locale.t("ds.transcript.not_delivered"),
-				self = "start",
-				mt = "$space.4",
-				p = 0,
-				bg = "#00000000",
-				active = { bg = "#00000000" },
-				hover = { bg = "#00000000", underline = true },
-				cursor = "pointer",
-				selectable = false,
-				text_size = "$font.size.sm",
-				color = "$danger",
-				on_click = function()
-					if on_retry then
-						on_retry(row:peek().id)
-					end
-				end,
-				on_press = function() end,
-				on_release = function() end,
-				locale.t("ds.transcript.not_delivered"),
+			return ui.row {
+				w_full = true,
+				justify = "end",
+				items = "center",
+				gap = "$space.2",
+				Button {
+					tone = "ghost", size = "xs",
+					label = locale.t("ds.transcript.not_delivered"),
+					on_click = function()
+						if on_retry then on_retry(row:peek().id) end
+					end,
+					ui.text { locale.t("ds.transcript.not_delivered"), text_size = "$font.size.sm", color = "$danger" },
+				},
+				if dismiss then Button {
+					tone = "ghost", size = "xs", icon = true,
+					label = locale.t("ds.transcript.remove_failed"),
+					tooltip = locale.s("ds.transcript.remove_failed"),
+					on_click = function() dismiss(row:peek().id) end,
+					Icon { name = "trash-bin-minimalistic", size = 14 },
+				} else nil,
 			}
 		end
 		return ui.row {
@@ -790,6 +810,8 @@ type View = {
 	-- A chat work was handed to: as it's listed now, and what opens it.
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
 	open_chat: ((chat: string, title: string) -> ())?,
+	open_task_board: ((project_id: string, task_id: string?) -> ())?,
+	open_project_sdlc: ((project_id: string) -> ())?,
 	-- A message text's find (its key: `<id>:u`, `<id>:<block>`, `<id>:r`).
 	find: ((key: string) -> any)?,
 }
@@ -961,6 +983,21 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 			return delegated_row(function(): Block
 				return brow:get()
 			end, if view then view.chat_of else nil, if view then view.open_chat else nil)
+		end
+		if b.kind == "subtask_proposal" then
+			return SubtaskProposal {
+				proposal_id = b.proposal_id or "",
+				project_id = b.project_id or "default",
+				task_ids = b.task_ids or {},
+				title = b.title,
+				on_open_board = if view then view.open_task_board else nil,
+				on_open_project_sdlc = if view then view.open_project_sdlc else nil,
+				on_inspect = if view and view.open_task_board
+					then function(tid: string)
+						(view.open_task_board :: any)(b.project_id or "default", tid)
+					end
+					else nil,
+			}
 		end
 		-- An agent's visual: built once, followed by the host (src/visuals.rs).
 		if b.kind == "visual" then
@@ -1287,7 +1324,9 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 			min_h = function(): number
 				return if near:get() then 0 else held:get()
 			end,
-			ui.show(near, Blocks {}),
+			ui.show(near, function(): Node
+				return Blocks {}
+			end),
 		}
 	end, {
 		key = function(run: Run): string
@@ -1461,9 +1500,7 @@ local function mark_sent(id: string)
 	if SENT:peek()[id] then
 		return
 	end
-	local all = table.clone(SENT:peek())
-	all[id] = true
-	SENT:set(all)
+	SENT:set_key(id, true)
 end
 -- The transcript shown last, for `latest` and `send`.
 -- (`landing`: the id of a prompt the host adds after `push`, a steer's.)
@@ -2174,6 +2211,9 @@ local function Transcript(props: Props): Node
 		end
 		return ui.theme.get("zeron.prose.measure") :: number
 	end
+	local shift_x = if props.shift_x
+		then motion.tween(ui.computed(props.shift_x), motion.sidebar)
+		else nil
 	local function remember()
 		-- (Not yet back where it was: nothing new to say.)
 		if waiting then
@@ -2574,8 +2614,67 @@ local function Transcript(props: Props): Node
 		end
 	end)
 
+	local editing = ui.use_state(nil :: string?)
+	if props.session then
+		local session = props.session
+		ui.effect(function()
+			session:get()
+			editing:set(nil)
+		end)
+	end
+	local PromptEditor = ui.component(function(editor: { original: Message }): Node
+		local original = editor.original
+		local value = ui.use_state(original.text)
+		local busy = ui.use_state(false)
+		local failure = ui.use_state(false)
+		local function submit()
+			if busy:peek() or not string.find(value:peek(), "%S") or not props.on_edit_prompt then return end
+			if props.can_edit_prompt and not props.can_edit_prompt() then return end
+			busy:set(true)
+			failure:set(false)
+			props.on_edit_prompt(original, value:peek()):after(function()
+				editing:set(nil)
+			end, function()
+				busy:set(false)
+				failure:set(true)
+			end)
+		end
+		return ui.column {
+			w_full = true, gap = "$space.2", p = "$space.3",
+			rounded = "$radius.lg", bg = "$zeron.secondary.bg",
+			TextArea {
+				label = locale.t("ds.transcript.edit_prompt"),
+				value = value, rows = 2, max_rows = 8, w_full = true,
+				autofocus = true, on_submit = submit,
+			},
+			ui.show(failure, ui.text { locale.t("ds.transcript.edit_failed"), text_size = "$font.size.sm", color = "$danger" }),
+			ui.row {
+				justify = "end", gap = "$space.2",
+				Button {
+					tone = "secondary", size = "sm",
+					disabled = busy,
+					on_click = function() editing:set(nil) end,
+					locale.t("ds.transcript.cancel_edit"),
+				},
+				Button {
+					size = "sm",
+					disabled = function(): boolean
+						return busy:get() or string.find(value:get(), "%S") == nil or (props.can_edit_prompt ~= nil and not props.can_edit_prompt())
+					end,
+					on_click = submit,
+					locale.t("ds.transcript.save_edit"),
+				},
+			},
+		}
+	end)
+
 	local function row(m: Message, index: State<number>, state: State<Message>): Node
 		local mine = m.role == "user"
+		local function can_edit(): boolean
+			local now = state:get()
+			return editing:get() ~= m.id and not now.here and not now.sender and now.waiting == nil
+				and (props.can_edit_prompt == nil or props.can_edit_prompt())
+		end
 		-- The runway: the room under the newest prompt (and any provider-switch
 		-- seam directly above it) that lets the turn start at the view's top
 		-- while its reply is written under it. A prompt sent alone holds the
@@ -2704,6 +2803,7 @@ local function Transcript(props: Props): Node
 				w_full = true,
 				max_w = measure,
 				min_w = 0,
+				x = shift_x,
 				-- Anywhere on a message shows its lane (Zeron's entry hover).
 				on_hover = if m.role == "switch"
 					then nil
@@ -2718,7 +2818,7 @@ local function Transcript(props: Props): Node
 					elseif m.role == "wake" then ui.column {
 						w_full = true,
 						provide = { message = m.id },
-						waiting_line(state, nil, props.turn_state),
+						waiting_line(state, nil, props.turn_state, nil),
 					}
 					elseif mine then ui.column {
 						hook = "chat.message.prompt",
@@ -2728,24 +2828,29 @@ local function Transcript(props: Props): Node
 						provide = { message = m.id },
 						w_full = true,
 						if m.sender then sender_line(m, props) else nil,
-						UserMessage {
-							id = m.id,
-							text = m.text,
-							attachments = m.attachments,
-							-- (Its pictures follow the message: sent from here,
-							-- this Mac's files, then the chat's copies.)
-							now = function(): any
-								return state:get()
-							end,
-							open = props.open_link,
-							link_menu = props.link_menu,
-							pictures = props.sent_pictures,
-							find = if find_for then find_for(`{m.id}:u`) else nil,
-						},
-						strip(m, state, hovered),
-						waiting_line(state, props.on_retry, props.turn_state),
+						ui.show(function() return editing:get() ~= m.id end, ui.presence(function(): string
+							return state:get().text
+						end, function(words: string): Node
+							return UserMessage {
+								id = m.id,
+								text = words,
+								attachments = state:peek().attachments,
+								-- Its pictures follow the message from the local
+								-- files to the chat's copies.
+								now = function(): any return state:get() end,
+								open = props.open_link,
+								link_menu = props.link_menu,
+								pictures = props.sent_pictures,
+								find = if find_for then find_for(`{m.id}:u`) else nil,
+							}
+						end)),
+						if props.on_edit_prompt then ui.presence(function(): string?
+							return if editing:get() == m.id then m.id else nil
+						end, function(): Node return PromptEditor { original = state:peek() } end) else nil,
+							strip(m, state, hovered, if props.on_edit_prompt then function() editing:set(m.id) end else nil, can_edit),
+						waiting_line(state, props.on_retry, props.turn_state, props.on_dismiss_failed),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, open_task_board = props.on_open_task_board, open_project_sdlc = props.on_open_project_sdlc, find = find_for }),
 			},
 		}
 	end
@@ -3029,7 +3134,8 @@ local function Transcript(props: Props): Node
 			-- them to the left, the two centred together.)
 			x = motion.spring(ui.computed(function(): number
 				local other = if props.beside then props.beside() else nil
-				return if other and other > 0 then -(other + 8) / 2 else 0
+				local base = if props.shift_x then props.shift_x() else 0
+				return base + (if other and other > 0 then -(other + 8) / 2 else 0)
 			end), { stiffness = 380, damping = 30 }),
 			ui.presence(function()
 				return if away:get() then "away" else nil

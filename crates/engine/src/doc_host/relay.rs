@@ -947,7 +947,7 @@ mod tests {
             store.clone(),
             crate::doc_host::DocHostConfig {
                 device_id: "host".into(),
-                default_harness: zeron_proto::HarnessId::Mock,
+                default_harness: Some(zeron_proto::HarnessId::Mock),
                 edge: Some(crate::doc_host::EdgeConfig::with_static_token(url, "test")),
             },
         );
@@ -1038,7 +1038,7 @@ mod tests {
             store.clone(),
             crate::doc_host::DocHostConfig {
                 device_id: "viewer".into(),
-                default_harness: zeron_proto::HarnessId::Mock,
+                default_harness: Some(zeron_proto::HarnessId::Mock),
                 edge: None,
             },
         );
@@ -1083,7 +1083,7 @@ mod tests {
             store.clone(),
             crate::doc_host::DocHostConfig {
                 device_id: "viewer".into(),
-                default_harness: zeron_proto::HarnessId::Mock,
+                default_harness: Some(zeron_proto::HarnessId::Mock),
                 edge: None,
             },
         );

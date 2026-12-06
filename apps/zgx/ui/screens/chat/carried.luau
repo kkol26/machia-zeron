@@ -11,6 +11,7 @@ local Annotation = require("@ds/annotation")
 local ChatLinks = require("@app/screens/chat/chat_links")
 local AttachmentMentions = require("@ds/attachment_mentions")
 local ComposerAtoms = require("@ds/composer_atoms")
+local VisualDraft = require("@ds/visual_draft")
 
 local M = {}
 
@@ -18,6 +19,7 @@ export type Pack = {
 	-- The words so far: `typed`, with what chips put in them.
 	typed: string,
 	attachments: { any },
+	visual_comments: { { name: string, note: string, source: string?, selection: VisualDraft.Selection? } },
 	-- Passages attached from the conversation: a block after the words
 	-- (Quote.with_quotes), each with who said it and when.
 	quotes: { Quote.Quote },
@@ -82,7 +84,7 @@ end
 -- `typed`: the words taken from the draft. `text`: what the composer sent, if
 -- that's nothing.
 function M.pack(chips: { any }, typed: string, text: string): Pack
-	local p: Pack = { typed = typed, attachments = {}, quotes = {}, picks = {}, comments = {}, chats = {} }
+	local p: Pack = { typed = typed, attachments = {}, visual_comments = {}, quotes = {}, picks = {}, comments = {}, chats = {} }
 	for _, item in chips do
 		if item.kind == "comment" then
 			table.insert(p.comments, { file = item.file, line = item.line, body = item.body, to = item.to, side = item.side, snippet = item.snippet })
@@ -91,6 +93,14 @@ function M.pack(chips: { any }, typed: string, text: string): Pack
 			-- (An Appshot goes as its picture; what it shows of the app, below.)
 			local name = M.mention_name(item) or item.name
 			table.insert(p.attachments, { kind = if item.kind == "appshot" then "image" else item.kind, path = item.path, name = name, rel = item.rel, on_host = item.on_host })
+			if name and type(item.visual_note) == "string" and item.visual_note ~= "" then
+				table.insert(p.visual_comments, {
+					name = name,
+					note = item.visual_note,
+					source = item.visual_source,
+					selection = item.visual_selection,
+				})
+			end
 		elseif item.kind == "annotation" and item.quote then
 			table.insert(p.quotes, { text = item.quote, who = item.name, from = item.from })
 		elseif item.kind == "annotation" and item.annotation then
@@ -111,8 +121,22 @@ function M.pack(chips: { any }, typed: string, text: string): Pack
 	return p
 end
 
+function M.with_visual_comments(words: string, p: Pack): string
+	for _, comment in p.visual_comments do
+		local image = if comment.source
+			then `Image "{comment.source}" (attached crop "{comment.name}")`
+			elseif comment.selection then `Window capture (attached crop "{comment.name}")`
+			else `Image "{comment.name}"`
+		local note = VisualDraft.comment_text(comment.note, comment.selection):gsub("\n", "\n   ")
+		local block = `{image}\n\n1. {note}`
+		words = if string.find(words, "%S") then `{words}\n\n{block}` else block
+	end
+	return words
+end
+
 -- The prompt: `words`, with the blocks and tokens of what it carries.
 function M.text(words: string, p: Pack): string
+	words = M.with_visual_comments(words, p)
 	-- (A pick mentioned in the words is there already: not again after.)
 	local picks: { any } = {}
 	for _, item in p.picks do

@@ -79,6 +79,15 @@ settings.add {
 	before = "archived",
 }
 
+settings.add {
+	id = route.PLUGINS_CATALOG,
+	title = "Plugins",
+	view = page.CustomizeView,
+	navigation = page.Navigation,
+	navigation_width = page.NavigationWidth,
+	hidden = true,
+}
+
 -- Themes and Templates have their own pages, beside this one (added after
 -- it, so they list right after Plugins).
 require("@app/screens/themes")

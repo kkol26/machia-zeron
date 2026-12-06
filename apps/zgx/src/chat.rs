@@ -86,6 +86,7 @@ struct Chats {
     /// Models by harness, as the engine lists them.
     models: RefCell<HashMap<String, Vec<Json>>>,
     catalog: RefCell<Vec<Shared>>,
+    local_catalog: RefCell<Vec<Shared>>,
     catalog_state: Cell<CatalogState>,
     views: RefCell<Vec<Weak<View>>>,
     /// The engine's live session and chat lists, heard as changes.
@@ -154,6 +155,7 @@ struct Chats {
     /// Optimistic provider-switch seams recorded on send until the engine's
     /// real `switch:<ts>` system entry arrives right before `before_message_id`.
     pending_switches: RefCell<HashMap<String, Vec<PendingSwitch>>>,
+    resume_attempts: RefCell<HashMap<String, String>>,
 }
 
 /// A transcript's entry. A settled one, built into its row and older than
@@ -161,6 +163,7 @@ struct Chats {
 /// all it says, and the engine has it if it's wanted again.
 struct Entry {
     id: Rc<str>,
+    created_at: i64,
     json: Option<Json>,
     /// `sum_of` its json, once that's gone.
     sum: u64,
@@ -180,6 +183,7 @@ impl Entry {
     fn new(json: Json) -> Self {
         Self {
             id: json["id"].as_str().unwrap_or_default().into(),
+            created_at: json["createdAt"].as_f64().unwrap_or_default() as i64,
             json: Some(json),
             sum: 0,
             patched: None,
@@ -419,6 +423,7 @@ fn guess_block(block: &Value) -> f64 {
         }
         // (Its header, and a row each, as ds/delegation draws them.)
         Some("delegated") => 26. + 28. * block.field("tasks").map_or(0, |t| t.list().len()) as f64,
+        Some("subtask_proposal") => 110. + 54. * block.field("task_ids").map_or(1, |t| t.list().len().max(1)) as f64,
         _ => 240.,
     }
 }
@@ -663,6 +668,7 @@ fn plainly_has_row(entry: &Json) -> bool {
         Some("assistant") => entry["parts"].as_array().into_iter().flatten().any(|part| match part["kind"].as_str() {
             Some("tool") => !display_tool(part),
             Some("reasoning") => !part["text"].as_str().unwrap_or_default().trim().is_empty(),
+            Some("subtaskProposal") => true,
             _ => false,
         }),
         _ => false,
@@ -892,9 +898,11 @@ struct Pending {
     /// The command that sends it again, once it failed.
     retry: Option<Json>,
     /// When it was sent, as its hover strip says.
-    at: Option<String>,
+    created_at: i64,
     /// In the engine's outbox: the engine says how it stands, and retries it.
     held: bool,
+    held_item: Option<String>,
+    dismissing: bool,
     /// Becomes a queue row when it leaves the outbox, and shows there.
     row: bool,
     /// The files the engine delivers for it, for a run sent again.
@@ -922,7 +930,7 @@ impl Pending {
             // chat's copy, once it comes, is marked `waiting` too until
             // its reply begins, so that can't tell them apart.)
             ("here", Value::Bool(true)),
-            ("at", self.at.as_deref().map_or(Value::Nil, Value::from)),
+            ("at", stamp(self.created_at / 1000).map_or(Value::Nil, |at| Value::from(at.as_str()))),
             ("copy", copy_value(&words)),
         ])
     }
@@ -1126,6 +1134,34 @@ fn one_row_per_id(list: &mut Vec<Value>) {
     });
 }
 
+// Older engines wrote a standalone row as well as putting the same proposal
+// in the reply. Prefer the inline card when both copies are available.
+fn hide_duplicate_proposals(list: &mut Vec<Value>) {
+    let mut inline_ids = std::collections::HashSet::new();
+    for row in list.iter() {
+        if !matches!(row, Value::Map(_))
+            || matches!(row.field("id"), Some(Value::Str(id)) if id.starts_with("proposal:"))
+        {
+            continue;
+        }
+        for block in row.field("blocks").map(Value::list).unwrap_or_default() {
+            if matches!(block.field("kind"), Some(Value::Str(kind)) if kind.as_ref() == "subtask_proposal")
+                && let Some(Value::Str(proposal_id)) = block.field("proposal_id")
+            {
+                inline_ids.insert(proposal_id.clone());
+            }
+        }
+    }
+    if !inline_ids.is_empty() {
+        list.retain(|row| {
+            !matches!(
+                row.field("id"),
+                Some(Value::Str(id)) if id.strip_prefix("proposal:").is_some_and(|id| inline_ids.contains(id))
+            )
+        });
+    }
+}
+
 /// An edit lease on a queued message (the engine's `BeginQueuedMessageEdit`).
 #[derive(Clone)]
 struct Lease {
@@ -1205,6 +1241,7 @@ struct Open {
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     let chats = CHATS.with(Rc::clone);
     chats.catalog.borrow_mut().push(host.shared("chat.catalog", chats.catalog_value()));
+    chats.local_catalog.borrow_mut().push(host.shared("chat.local_catalog", chats.local_catalog_value()));
     chats.asks_shared.borrow_mut().push(host.shared("chat.asks", chats.asks_value()));
     chats.ask_parts_shared.borrow_mut().push(host.shared("chat.ask_details", chats.ask_details_value()));
     let view = Rc::new(View {
@@ -1321,8 +1358,10 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             paths: local_paths(&req),
             waiting: "sending",
             retry: None,
-            at: stamp(now_seconds()),
+            created_at: chrono::Utc::now().timestamp_millis(),
             held: false,
+            held_item: None,
+            dismissing: false,
             row: false,
             transfers: Vec::new(),
         });
@@ -1392,6 +1431,18 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         command(&text(&id), json!({ "kind": "interrupt" })).await?;
         Ok(Value::Nil)
     });
+    let pick = which.clone();
+    host.async_action("chat.resume_turn", move |args| {
+        let v = pick(&args);
+        async move {
+            crate::plugins::preview::refuse("chat.resume_turn")?;
+            v.resume_turn(args).await.map(|_| Value::Nil).map_err(String::from)
+        }
+    });
+    host.async_action("chat.edit_prompt", move |args| async move {
+        crate::plugins::preview::refuse("chat.edit_prompt")?;
+        edit_prompt(args).await
+    });
     // A background process of the chat's stopped, on its host (the shipping
     // app's `stop_background_task`): whether it's stopping.
     host.async_action("chat.stop_task", move |args| async move { stop_task(args).await.map_err(String::from) });
@@ -1435,6 +1486,14 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("chat.retry", move |args| {
         let v = pick(&args);
         async move { crate::plugins::preview::refuse("chat.retry")?; v.retry(args).await.map(|_| Value::Nil).map_err(String::from) }
+    });
+    let pick = which.clone();
+    host.async_action("chat.dismiss_failed", move |args| {
+        let v = pick(&args);
+        async move {
+            crate::plugins::preview::refuse("chat.dismiss_failed")?;
+            v.dismiss_failed(args).await.map(|_| Value::Nil).map_err(String::from)
+        }
     });
     // A send in this device's outbox (still uploading, or stopped) taken out
     // for good: `{ id, item, message? }` → whether it was there to take
@@ -1559,7 +1618,8 @@ impl Chats {
                     let Some(open) = slot.as_mut() else { continue };
                     let now = me.sessions.borrow().get(&open.id).cloned().unwrap_or(Json::Null);
                     let changed = now["status"] != open.session_seen["status"]
-                        || now["startedAt"] != open.session_seen["startedAt"];
+                        || now["startedAt"] != open.session_seen["startedAt"]
+                        || now["lastTurnOutcome"] != open.session_seen["lastTurnOutcome"];
                     open.session_seen = now;
                     changed
                 };
@@ -1981,7 +2041,11 @@ impl Chats {
     }
 
     fn publish_catalog(&self) {
-        let value = self.catalog_value();
+        let local = self.local_catalog_value();
+        for shared in self.local_catalog.borrow().iter() {
+            shared.set(local.clone());
+        }
+        let value = self.remote_catalog_value().unwrap_or(local);
         for shared in self.catalog.borrow().iter() {
             shared.set(value.clone());
         }
@@ -2227,9 +2291,14 @@ impl Chats {
     }
 
     fn catalog_value(&self) -> Value {
-        if let Some(r) = self.remote.borrow().as_ref() {
-            return catalog_of(&r.harnesses, &r.models, r.ready, Some(&r.device));
-        }
+        self.remote_catalog_value().unwrap_or_else(|| self.local_catalog_value())
+    }
+
+    fn remote_catalog_value(&self) -> Option<Value> {
+        self.remote.borrow().as_ref().map(|r| catalog_of(&r.harnesses, &r.models, r.ready, Some(&r.device)))
+    }
+
+    fn local_catalog_value(&self) -> Value {
         catalog_of(
             &self.harnesses.borrow(),
             &self.models.borrow(),
@@ -2327,6 +2396,30 @@ impl Chats {
     fn target(&self, chat: &Json) -> Option<String> {
         let device = chat["deviceId"].as_str()?;
         (self.here.borrow().as_deref() != Some(device)).then(|| device.to_owned())
+    }
+}
+
+pub(crate) fn library_chats() -> Option<Vec<crate::library::Chat>> {
+    CHATS.with(|chats| {
+        chats.chats_heard.get().then(|| {
+            chats
+                .chats
+                .borrow()
+                .iter()
+                .map(|(id, chat)| library_chat(chats, id, chat))
+                .collect()
+        })
+    })
+}
+
+fn library_chat(chats: &Chats, id: &str, chat: &Json) -> crate::library::Chat {
+    crate::library::Chat {
+        id: id.to_owned(),
+        title: chat["title"].as_str().unwrap_or_default().to_owned(),
+        device: chats.target(chat),
+        updated_at: chat["lastMessageAt"].as_str()
+            .or_else(|| chat["createdAt"].as_str())
+            .unwrap_or_default().to_owned(),
     }
 }
 
@@ -3024,10 +3117,21 @@ impl View {
             if open.stepping {
                 return;
             }
+            let session = chats.sessions.borrow().get(&open.id).cloned().unwrap_or_default();
+            let stopped = stopped_prompt(&chats, open, &session).is_some();
             let context = build_context(open, &chats);
             let whole_from = open.entries.len().saturating_sub(WHOLE_TAIL);
+            let library_chat = library_chat(&chats, &open.id, &chats.chat(&open.id).unwrap_or(Json::Null));
+            let mut library_artifacts = Vec::new();
             let Open { entries, older_todo, built, .. } = open;
             let mut list: Vec<Value> = Vec::with_capacity(entries.len());
+            let pending = self.pending.borrow();
+            let pending = pending.get(&open.id).map_or(&[][..], Vec::as_slice);
+            let mut failed: Vec<_> = pending.iter()
+                .filter(|p| p.waiting == "failed" && !entries.iter().any(|e| e.id.as_ref() == p.id.as_str()))
+                .collect();
+            failed.sort_by_key(|p| p.created_at);
+            let mut failed = failed.into_iter().peekable();
             let mut seen = Subagents::default();
             // The latest prompt and when it was sent (seconds).
             let mut prompt: Option<(String, f64)> = None;
@@ -3046,6 +3150,7 @@ impl View {
                     (None, Some(json)) => {
                         // Changed by part patches alone: its other parts are as
                         // they were built, and aren't looked at again.
+                        library_artifacts.extend(crate::library::artifacts(&library_chat, json));
                         let patched = e.patched.take();
                         let row = trusting(patched.as_ref(), || built_for(json, &context, at < whole_from));
                         built.insert(e.id.clone(), row.clone());
@@ -3054,24 +3159,31 @@ impl View {
                     }
                     (None, None) => Built::default(),
                 };
-                list.extend(row.row.map(|shown| from_its_send(shown, &e.id, prompt.as_ref())));
+                if let Some(shown) = row.row {
+                    let created = e.created_at;
+                    while let Some(failure) = failed.next_if(|p| p.created_at < created) {
+                        list.push(failure.value());
+                    }
+                    list.push(from_its_send(shown, &e.id, prompt.as_ref()));
+                }
                 seen.add(row.subagents.as_deref());
                 if at < whole_from && e.json.is_some() {
                     settle(e, at, older_todo);
                 }
             }
+            crate::library::remember(library_artifacts);
             subagents = seen.0;
             let open = &*open;
             // The newest prompt, while its reply hasn't begun: sending,
             // then working, as the shipping app's working trailer says
             // (transcript.rs `sending_bridge`): sending while the send is
             // newer than the session's turn, working once the turn starts.
-            if let Some(last) = open.entries.last()
+            if !stopped
+                && let Some(last) = open.entries.last()
                 && last["role"].as_str() == Some("user")
                 && let Some(Value::Map(_)) = list.last()
             {
                 let sent = last["createdAt"].as_f64().unwrap_or(0.) / 1000.;
-                let session = chats.sessions.borrow().get(&open.id).cloned().unwrap_or(Json::Null);
                 let turn = seconds(&session["startedAt"]).map(|t| t as f64);
                 let running = chats.running(&open.id);
                 let fresh = now_seconds() as f64 - sent < SEND_GRACE_SECONDS;
@@ -3101,10 +3213,10 @@ impl View {
                     ));
                 }
             }
-            if let Some(pending) = self.pending.borrow().get(&open.id) {
-                list.extend(pending.iter().map(Pending::value));
-            }
+            list.extend(failed.map(Pending::value));
+            list.extend(pending.iter().filter(|p| p.waiting != "failed").map(Pending::value));
             one_row_per_id(&mut list);
+            hide_duplicate_proposals(&mut list);
             chats.apply_pending_switches(&open.id, &mut list);
             list
         };
@@ -3183,8 +3295,10 @@ impl View {
             paths: local_paths(&req),
             waiting: "sending",
             retry: None,
-            at: stamp(now_seconds()),
+            created_at: chrono::Utc::now().timestamp_millis(),
             held: false,
+            held_item: None,
+            dismissing: false,
             row: false,
             transfers: Vec::new(),
         });
@@ -3457,6 +3571,7 @@ impl View {
                     Some(p) => {
                         changed |= !p.held || p.waiting != waiting;
                         p.held = true;
+                        p.held_item = send["id"].as_str().map(str::to_owned);
                         p.row = row;
                         p.waiting = waiting;
                         p.retry = None;
@@ -3470,8 +3585,10 @@ impl View {
                             paths,
                             waiting,
                             retry: None,
-                            at: stamp(send["createdAt"].as_i64().unwrap_or(0) / 1000),
+                            created_at: send["createdAt"].as_i64().unwrap_or(0),
                             held: true,
+                            held_item: send["id"].as_str().map(str::to_owned),
+                            dismissing: false,
                             row,
                             transfers: Vec::new(),
                         });
@@ -3526,6 +3643,85 @@ impl View {
         Ok(Value::Bool(removed))
     }
 
+    async fn resume_turn(&self, args: Value) -> Result<(), Outcome> {
+        let id = args.field("id").map(text).ok_or("missing")?;
+        let message = args.field("message").map(text).ok_or("missing")?;
+        let chats = CHATS.with(Rc::clone);
+        let chat = chats.chat(&id).ok_or("missing")?;
+        let session = chats.sessions.borrow().get(&id).cloned().unwrap_or_default();
+        let (prompt, stamp) = {
+            let open = self.open.borrow();
+            let open = open.as_ref().filter(|o| o.id == id).ok_or("missing")?;
+            let (entry, stamp) = stopped_prompt(&chats, open, &session).ok_or("missing")?;
+            if entry["id"].as_str() != Some(&message) {
+                return Err("missing");
+            }
+            (entry_text(entry), stamp)
+        };
+        chats.resume_attempts.borrow_mut().insert(id.clone(), stamp);
+        chats.publish_views();
+        let mut request = saved_run_request(&chat);
+        let (body, attachments) = split_attachments(&prompt);
+        let continuation = format!(
+            "Continue the interrupted turn below. Check what already succeeded before repeating any actions.\n\n{body}"
+        );
+        request["prompt"] = json!(with_attachments(&continuation, &attachments, 0));
+        if !attachments.is_empty() {
+            request["attachments"] = json!(attachments);
+        }
+        let result = command(&id, json!({ "kind": "run", "messageId": message, "request": request })).await;
+        if result.is_err() {
+            chats.resume_attempts.borrow_mut().remove(&id);
+            chats.publish_views();
+        }
+        result
+    }
+
+    async fn dismiss_failed(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
+        let id = args.field("id").map(text).ok_or("missing")?;
+        let message = args.field("message").map(text).ok_or("missing")?;
+        if self.open_id().as_deref() != Some(id.as_str()) {
+            return Err("missing");
+        }
+        let held_item = {
+            let mut pending = self.pending.borrow_mut();
+            let prompt = pending
+                .get_mut(&id)
+                .and_then(|prompts| prompts.iter_mut().find(|p| p.id == message))
+                .filter(|p| p.waiting == "failed" && !p.dismissing)
+                .ok_or("missing")?;
+            if prompt.held {
+                let item = prompt.held_item.clone().ok_or("missing")?;
+                prompt.dismissing = true;
+                Some(item)
+            } else {
+                None
+            }
+        };
+        if let Some(item) = held_item {
+            let result = engine::get()
+                .call("RemoveHeldSend", json!({ "chatId": id, "id": item }))
+                .await
+                .map_err(|e| held_removal_failure(&e))
+                .and_then(|reply| (reply["removed"].as_bool() == Some(true)).then_some(()).ok_or("missing"));
+            if let Err(error) = result {
+                if let Some(prompts) = self.pending.borrow_mut().get_mut(&id)
+                    && let Some(prompt) = prompts.iter_mut().find(|p| p.id == message)
+                {
+                    prompt.dismissing = false;
+                }
+                return Err(error);
+            }
+        }
+        for view in CHATS.with(Rc::clone).views() {
+            view.forget_pending(&id, &message);
+            if view.open_id().as_deref() == Some(id.as_str()) {
+                view.publish_messages();
+            }
+        }
+        Ok(())
+    }
+
     /// A failed prompt sent again (its run as it was), sending meanwhile.
     async fn retry(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
         let id = args.field("id").map(text).unwrap_or_default();
@@ -3537,17 +3733,24 @@ impl View {
             let mut pending = self.pending.borrow_mut();
             let prompts = pending.get_mut(&id).ok_or("missing")?;
             let p = prompts.iter_mut().find(|p| p.id == message_id).ok_or("missing")?;
+            if p.waiting != "failed" || p.dismissing {
+                return Err("missing");
+            }
             p.waiting = "sending";
             (p.retry.clone(), p.transfers.clone(), p.held)
         };
         self.publish_messages();
         // In the engine's outbox: the engine has what it takes to send it.
         if held {
-            return engine::get()
+            let result = engine::get()
                 .call("RetryDelivery", json!({ "chatId": id }))
                 .await
                 .map(|_| ())
                 .map_err(|e| engine::outcome(&e));
+            if result.is_err() {
+                self.mark_failed(&id, &message_id, None);
+            }
+            return result;
         }
         let Some(run) = run else {
             // It never got as far as a run (an upload failed): the composer
@@ -4002,6 +4205,14 @@ fn run_request(config: &Json, cwd: &str) -> Json {
     request
 }
 
+fn saved_run_request(chat: &Json) -> Json {
+    let mut request = run_request(&chat["config"], chat["cwd"].as_str().unwrap_or("~"));
+    if request["harness"].is_null() {
+        request["harness"] = chat["harnessSessionHarness"].clone();
+    }
+    request
+}
+
 /// A new chat's agent started before its first message (the engine's
 /// `WarmStart`), for the id it will be made with: `{ id, req, typed }`.
 /// Opened and not typed into, it starts [`WARM_OPEN_SETTLE`] later. Its
@@ -4062,13 +4273,42 @@ async fn warm_cleared(args: Value) -> Result<Value, Outcome> {
     unwarm(json_value(json!({ "id": id }))).await
 }
 
-fn json_value(json: Json) -> Value {
+pub(crate) fn json_value(json: Json) -> Value {
     Value::from_json(&json.to_string()).unwrap_or(Value::Nil)
 }
 
 /// An id a chat may be made with (`sessions.create`'s).
 fn plain_id(id: &str) -> bool {
     (8..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// Save a replacement for a delivered prompt in its current chat.
+async fn edit_prompt(args: Value) -> Result<Value, String> {
+    let id = args.field("id").map(text).ok_or("missing")?;
+    let message = args.field("message").map(text).ok_or("missing")?;
+    let edited = args.field("text").map(text).filter(|s| !s.trim().is_empty()).ok_or("missing")?;
+    let visible = args.field("visible").map(text).ok_or("missing")?;
+    let original = args.field("original").map(text).ok_or("missing")?;
+    let chats = CHATS.with(Rc::clone);
+    let chat = chats.chat(&id).ok_or("missing")?;
+    if chats.running(&id) {
+        return Err("Stop the current run before editing a prompt.".into());
+    }
+    let (body, attachments) = split_attachments(&original);
+    let suffix = body.strip_prefix(&visible).ok_or("The original prompt could not be read.")?;
+    let separator = if visible.is_empty() && !suffix.is_empty() { "\n\n" } else { "" };
+    let replacement = with_attachments(&format!("{}{separator}{suffix}", edited.trim()), &attachments, 0);
+    let mut params = json!({
+        "chatId": id,
+        "messageId": message,
+        "original": original,
+        "replacement": replacement,
+    });
+    if let Some(target) = chats.target(&chat) {
+        params["targetDeviceId"] = json!(target);
+    }
+    engine::get().call("EditPrompt", params).await?;
+    Ok(Value::Nil)
 }
 
 async fn command(chat: &str, command: Json) -> Result<(), Outcome> {
@@ -4149,7 +4389,7 @@ const MAX_ATTACHMENT_BYTES: u64 = 24 * 1024 * 1024;
 
 /// `work` on a thread of its own, its answer awaited here (None only if it
 /// panicked): a file read and encoded off the window's thread.
-async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+pub(crate) async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (tx, mut rx) = zgx::task::latest();
     std::thread::spawn(move || {
         tx.send(work());
@@ -4383,7 +4623,7 @@ fn with_attachments(words: &str, paths: &[String], images: usize) -> String {
 
 /// A person's words, without the attachments' trailer, and the paths it
 /// named.
-fn split_attachments(prompt: &str) -> (String, Vec<String>) {
+pub(crate) fn split_attachments(prompt: &str) -> (String, Vec<String>) {
     const TRAILER: &str = "\n\nAttached images (local files — open them to view):";
     let Some(at) = prompt.find(TRAILER) else {
         return (prompt.to_owned(), Vec::new());
@@ -5488,7 +5728,7 @@ pub(crate) fn host_of(doc: &str) -> Option<String> {
 }
 
 /// An entry's words: its text parts, each a paragraph.
-fn entry_text(entry: &Json) -> String {
+pub(crate) fn entry_text(entry: &Json) -> String {
     let mut out = String::new();
     for p in entry["parts"].as_array().into_iter().flatten() {
         let words = match p["kind"].as_str() {
@@ -5657,6 +5897,7 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 ("id", Value::from(id)),
                 ("role", Value::from("user")),
                 ("text", Value::from(words.as_str())),
+                ("original_prompt", if text == words { Value::Nil } else { Value::from(text.as_str()) }),
                 ("attachments", crate::appshots::tag_attachments(carried_value(&paths, &quotes, &picks, &comments, &chats), &shots)),
                 ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
                 ("copy", copy_value(&words)),
@@ -5949,6 +6190,10 @@ fn blocks_of(parts: &[&Json], streaming: bool) -> Value {
                     out.push(visual_block(part));
                     continue;
                 }
+                if kind == Some("subtaskProposal") {
+                    out.push(subtask_proposal_block(part));
+                    continue;
+                }
                 let words = match kind {
                     Some("text") => part["text"].as_str().unwrap_or_default().to_owned(),
                     Some("error") => format!("> {}", part["message"].as_str().unwrap_or_default()),
@@ -6051,6 +6296,10 @@ fn compact_blocks(entry: &Json) -> Option<Value> {
             Some("error") => format!("> {}", part["message"].as_str().unwrap_or_default()),
             Some("visual") => {
                 out.push(visual_block(part));
+                continue;
+            }
+            Some("subtaskProposal") => {
+                out.push(subtask_proposal_block(part));
                 continue;
             }
             Some("tool") if delegating_part(part).is_some() => {
@@ -6162,6 +6411,24 @@ fn visual_block(part: &Json) -> Value {
         ("path", field("path")),
         ("title", field("title")),
         ("device", field("device")),
+    ])
+}
+
+fn subtask_proposal_block(part: &Json) -> Value {
+    let field = |k: &str| part[k].as_str().map_or(Value::Nil, Value::from);
+    let task_ids: Vec<Value> = part["taskIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(Value::from))
+        .collect();
+    Value::record([
+        ("id", Value::from(part["id"].as_str().unwrap_or_default())),
+        ("kind", Value::from("subtask_proposal")),
+        ("proposal_id", field("proposalId")),
+        ("project_id", field("projectId")),
+        ("title", field("title")),
+        ("task_ids", Value::List(task_ids.into())),
     ])
 }
 
@@ -6872,6 +7139,44 @@ fn chat_offline(no_connection: bool, unreachable: bool) -> bool {
     no_connection && unreachable
 }
 
+/// The latest delivered prompt whose turn stopped, including a stop before
+/// the agent produced any transcript output.
+fn stopped_prompt<'a>(chats: &Chats, open: &'a Open, session: &Json) -> Option<(&'a Json, String)> {
+    if chats.running(&open.id) {
+        return None;
+    }
+    let mut entries = open.entries.iter().rev().filter_map(|entry| entry.json.as_ref());
+    let tail = entries.next()?;
+    let prompt = if tail["role"] == "user" {
+        tail
+    } else {
+        entries.find(|entry| entry["role"] == "user")?
+    };
+    let outcome = &session["lastTurnOutcome"];
+    let stamp = if outcome.is_null() && tail["status"] == "aborted" {
+        tail["id"].as_str()?.to_owned()
+    } else {
+        let finished = outcome["finishedAt"].as_str()?;
+        let finished_at = chrono::DateTime::parse_from_rfc3339(finished).ok()?.timestamp_millis();
+        if outcome["status"] != "interrupted" || outcome["resumes"] == true
+            || finished_at < prompt["createdAt"].as_f64().unwrap_or_default() as i64
+        {
+            return None;
+        }
+        finished.to_owned()
+    };
+    if chats.resume_attempts.borrow().get(&open.id) == Some(&stamp) {
+        return None;
+    }
+    let words = entry_text(prompt);
+    if image_note_only(prompt) || zeron_proto::delegation::wake_notice(&words).is_some()
+        || zeron_proto::agent_messages::agent_message_sender(&words).is_some()
+    {
+        return None;
+    }
+    Some((prompt, stamp))
+}
+
 fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
     let chat = chats.chat(&open.id);
     // Ready once its transcript has come (this device's copy, read first,
@@ -6966,6 +7271,8 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("access", Value::from(access)),
         ("plan", Value::Bool(config["plan"].as_bool() == Some(true))),
         ("running", Value::Bool(live)),
+        ("stopped_prompt", stopped_prompt(chats, open, &session)
+            .and_then(|(prompt, _)| prompt["id"].as_str()).map_or(Value::Nil, Value::from)),
         // Its agent takes a word mid-turn (a queued row's action is Steer,
         // else Send now, which stops the turn).
         ("steers", Value::Bool(chats.steers(harness))),
@@ -7400,7 +7707,7 @@ fn instance_id() -> String {
 }
 
 /// A random UUID (v4), as the engine's own are.
-fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut bytes = [0u8; 16];
     for (i, chunk) in bytes.chunks_mut(8).enumerate() {
@@ -8007,6 +8314,7 @@ mod tests {
         let Some(Value::List(harnesses)) = there.field("harnesses") else { panic!("harnesses") };
         assert_eq!(harnesses.len(), 1);
         assert!(matches!(harnesses[0].field("id"), Some(Value::Str(s)) if s.as_ref() == "claude-code"));
+        assert_eq!(chats.local_catalog_value(), local);
         // Labels: this device's, else the box's.
         assert_eq!(chats.label_of("codex", Some("gpt")).as_deref(), Some("GPT"));
         assert_eq!(chats.label_of("claude-code", Some("opus")).as_deref(), Some("Opus"));
@@ -9611,8 +9919,10 @@ mod tests {
                 paths: Vec::new(),
                 waiting: "sending",
                 retry: None,
-                at: None,
+                created_at: 0,
                 held: false,
+                held_item: None,
+                dismissing: false,
                 row: false,
                 transfers: Vec::new(),
             }],
@@ -9642,6 +9952,41 @@ mod tests {
         super::one_row_per_id(&mut list);
         let texts: Vec<String> = list.iter().filter_map(|r| r.field("text")).map(super::text).collect();
         assert_eq!(texts, ["engine", "reply", "no id"]);
+    }
+
+    #[test]
+    fn task_proposal_stays_visible_in_compact_transcripts_and_hides_the_old_duplicate() {
+        let proposal = json!({
+            "kind": "subtaskProposal", "id": "sp:1",
+            "proposalId": "one", "projectId": "project", "taskIds": ["a", "b", "c"],
+        });
+        let inline = json!({
+            "id": "reply", "role": "assistant", "status": "complete",
+            "parts": [
+                {"kind": "reasoning", "id": "reasoning", "text": "Plan the work."},
+                proposal.clone(),
+                {"kind": "text", "id": "text", "text": "Ready to review."}
+            ],
+        });
+        let compact = compact_blocks(&inline).unwrap();
+        let block = compact.list().iter().find(|item| {
+            item.field("kind") == Some(&Value::from("subtask_proposal"))
+        }).unwrap();
+        assert_eq!(block.field("task_ids").unwrap().list().len(), 3);
+
+        let standalone = |id: &str, proposal| message(&json!({
+            "id": id, "role": "assistant", "status": "complete", "parts": [proposal]
+        }), None).unwrap();
+        let mut other_proposal = proposal.clone();
+        other_proposal["proposalId"] = json!("two");
+        let mut rows = vec![
+            standalone("proposal:one", proposal),
+            message(&inline, None).unwrap(),
+            standalone("proposal:two", other_proposal),
+        ];
+        hide_duplicate_proposals(&mut rows);
+        let ids: Vec<_> = rows.iter().filter_map(|row| row.field("id")).map(text).collect();
+        assert_eq!(ids, ["reply", "proposal:two"]);
     }
 
     /// A chat opened shows its rows once its transcript has come (this

@@ -45,17 +45,19 @@ local function show_chat(app: any, title: string)
 end
 
 local function open_home(app: any)
-	app:click('#titlebar >> role:button "Panel"')
+	app:command("shell.toggle_files")
 	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
 	app:frames(30)
 end
 
-test("the home's letter keys work from the title bar's Panel button, as the panel opens", function()
+test("the home's letter keys work from the chat header's Split button", function()
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 800)
 	app:frames(30)
 	show_chat(app, "Fix the build")
-	open_home(app)
+	app:click("#chat-header-split")
+	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	app:frames(30)
 	app:key("t")
 	expect(eventually(app, function(): boolean
 		return kinds(app, "a1") == "terminal"
@@ -156,6 +158,8 @@ end)
 
 test("each row opens what it says: browser, file viewer, terminal, side chat, fork", function()
 	local app = home()
+	app:resize(460, 900)
+	app:frames(20)
 	app:click("#panel-open-browser")
 	expect(eventually(app, function(): boolean
 		return home_kinds(app) == "browser"
@@ -182,6 +186,7 @@ test("each row opens what it says: browser, file viewer, terminal, side chat, fo
 	expect(eventually(app, function(): boolean
 		return home_kinds(app) == "browser,files,terminal,side_chat,side_chat" and calls(app):find("fork:chat-1:", 1, true) ~= nil
 	end)).to_be(true)
+	expect(app:error()).to_be_nil()
 end)
 
 test("the letters work from a button outside the panel, and S and K make a side chat and a fork", function()
@@ -343,6 +348,8 @@ end
 
 test("the side chats and subagents lists open their lanes' tabs", function()
 	local app = home()
+	app:resize(460, 900)
+	app:frames(20)
 	expect(app:has('#panel-home-side >> "Side chats"')).to_be(true)
 	expect(app:has('#panel-home-subagents >> "Subagents"')).to_be(true)
 	app:click('role:button "Open side chat Why does the sync test flake?"')

@@ -918,9 +918,7 @@ return function(zeron: any, pulls: any): (props: { tab: any }) -> Node
 			sent += 1
 			entry.seq = sent
 			entry.at = os.time()
-			local list = table.clone(pending:peek())
-			table.insert(list, entry)
-			pending:set(list)
+		pending:push(entry)
 			return sent
 		end
 		local function release(keep: (entry: any) -> boolean)
@@ -1307,15 +1305,61 @@ return function(zeron: any, pulls: any): (props: { tab: any }) -> Node
 			local function on_comment(path: string, key: string)
 				composing:set(`{path}|{key}`)
 			end
-			if not split then
-				return ui.column {
-					id = "github-pr-code",
-					w_full = true,
-					grow = 1,
-					min_h = 0,
-					gap = "$space.3",
-					failure(),
-					Changes.panel {
+
+			local by_path: { [string]: Changes.File } = {}
+			for _, f in files do
+				by_path[f.path] = f
+			end
+			-- The chosen file's diff, in its card: its head (and the way to it
+			-- on GitHub), then its lines, a slice at a time.
+			local function diff(): Node
+				return ui.presence(function(): string
+					return chosen:get()
+				end, function(path: string): Node
+					local f = by_path[path] or files[1]
+					return git.frame {
+						fill = true,
+						git.diff_head({ path = f.path, status = f.status, add = f.add, del = f.del }, file_link(f.path)),
+						git.rule(),
+						ui.presence(function(): string
+							local known = diffs:get()
+							if diff_failed:get() or not known then
+								return "waiting"
+							end
+							local entry = known[f.path]
+							return if entry and #entry.lines > 0 then "ready" else "waiting"
+						end, function(key: string): Node
+							if key == "waiting" then
+								return ui.column { w_full = true, px = "$space.3", py = "$space.3", foot(f) }
+							end
+							return Changes.list {
+								id = "github-pr-diff",
+								files = { f },
+								bare = true,
+								columns = 2,
+								lines = lines_of,
+								foot = foot,
+								foot_when = has_foot,
+								after = after,
+								on_comment = on_comment,
+								reveal = {
+									offset = pane_offset,
+									frame = function()
+										return pane_frame
+									end,
+								},
+								offset = pane_offset,
+								on_frame = function(el)
+									pane_frame = el
+								end,
+							}
+						end, { w_full = true, grow = 1, min_h = 0 }),
+					}
+				end, { w_full = true, h_full = true, enter = { opacity = { 0, 1 }, duration = 100 }, exit = { opacity = 0, duration = 50 }, mode = "wait" })
+			end
+			local function file_list(narrow: boolean): Node
+				if narrow then
+					return Changes.panel {
 						files = files,
 						filter = filter,
 						narrow = true,
@@ -1337,92 +1381,25 @@ return function(zeron: any, pulls: any): (props: { tab: any }) -> Node
 							list_frame = el
 						end,
 						row_class = "github-file",
-					},
+					}
+				end
+				return Changes.panel {
+					files = files,
+					filter = filter,
+					folded = folded,
+					chosen = chosen,
+					on_choose = function(f: Changes.File)
+						chosen:set(f.path)
+						pane_offset:set(0)
+					end,
+					offset = list_offset,
+					row_class = "github-file",
 				}
 			end
-			local by_path: { [string]: Changes.File } = {}
-			for _, f in files do
-				by_path[f.path] = f
-			end
-			-- The chosen file's diff, in its card: its head (and the way to it
-			-- on GitHub), then its lines, a slice at a time.
-			local diff = ui.presence(function(): string
-				return chosen:get()
-			end, function(path: string): Node
-				local f = by_path[path] or files[1]
-				return git.frame {
-					fill = true,
-					git.diff_head({ path = f.path, status = f.status, add = f.add, del = f.del }, file_link(f.path)),
-					git.rule(),
-					ui.presence(function(): string
-						local known = diffs:get()
-						if diff_failed:get() or not known then
-							return "waiting"
-						end
-						local entry = known[f.path]
-						return if entry and #entry.lines > 0 then "ready" else "waiting"
-					end, function(key: string): Node
-						if key == "waiting" then
-							return ui.column { w_full = true, px = "$space.3", py = "$space.3", foot(f) }
-						end
-						return Changes.list {
-							id = "github-pr-diff",
-							files = { f },
-							bare = true,
-							columns = 2,
-							lines = lines_of,
-							foot = foot,
-							foot_when = has_foot,
-							after = after,
-							on_comment = on_comment,
-							reveal = {
-								offset = pane_offset,
-								frame = function()
-									return pane_frame
-								end,
-							},
-							offset = pane_offset,
-							on_frame = function(el)
-								pane_frame = el
-							end,
-						}
-					end, { w_full = true, grow = 1, min_h = 0 }),
-				}
-			end, { w_full = true, h_full = true, enter = { opacity = { 0, 1 }, duration = 100 }, exit = { opacity = 0, duration = 50 }, mode = "wait" })
-			-- The list's card and the diff's start on one line, their heads of
-			-- one height, so their first rows share a line.
 			return ui.column {
-				id = "github-pr-code",
-				w_full = true,
-				grow = 1,
-				min_h = 0,
-				gap = "$space.3",
+				id = "github-pr-code", w_full = true, grow = 1, min_h = 0, gap = "$space.3",
 				failure(),
-				ui.row {
-					w_full = true,
-					grow = 1,
-					min_h = 0,
-					gap = "$space.4",
-					items = "stretch",
-					ui.column {
-						w = ui.raw(300, "the gallery's file list beside a diff"),
-						shrink = 0,
-						min_h = 0,
-						Changes.panel {
-							files = files,
-							filter = filter,
-							folded = folded,
-							chosen = chosen,
-							on_choose = function(f: Changes.File)
-								chosen:set(f.path)
-								pane_offset:set(0)
-							end,
-							offset = list_offset,
-							row_class = "github-file",
-						},
-					},
-					ui.column { grow = 1, min_w = 0, min_h = 0, diff },
-				},
+				Changes.file_detail(split, 300, file_list, diff),
 			}
 		end
 

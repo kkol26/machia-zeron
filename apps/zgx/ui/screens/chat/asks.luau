@@ -67,7 +67,11 @@ function M.queue_edits(e: Edits): { [string]: any }
 		local raw_words = e.text:peek()
 		local words = if e.atoms then ComposerAtoms.encode(raw_words, ComposerAtoms.live(e.atoms)) else raw_words
 		-- The files it carries now: its chips, as edited.
-		local files = if e.cargo then Carried.pack(e.cargo(), "", "").attachments else nil
+		local pack = if e.cargo then Carried.pack(e.cargo(), "", "") else nil
+		local files = if pack then pack.attachments else nil
+		if pack then
+			words = Carried.with_visual_comments(words, pack)
+		end
 		ui.batch(function()
 			e.editing:set(nil)
 			if e.atoms then

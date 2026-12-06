@@ -68,6 +68,53 @@ fn message(id: &str, role: MessageRole, text: &str, status: MessageStatus) -> Se
 }
 
 #[tokio::test]
+async fn edit_prompt_replaces_only_the_selected_user_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = HarnessRegistry::new();
+    let core = EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None).unwrap();
+    core.workspace
+        .create_chat("main", None, Some(&core.device_id), None, None)
+        .unwrap();
+    let handle = core.doc_host.open("main").unwrap();
+    let doc = handle.doc();
+    let mut prompt = message("u1", MessageRole::User, "Original prompt", MessageStatus::Complete);
+    prompt.parts.push(MessagePart::Image {
+        id: "photo".into(),
+        path: "photo.png".into(),
+        name: "photo.png".into(),
+        mime_type: "image/png".into(),
+    });
+    let reply = message("a1", MessageRole::Assistant, "Existing answer", MessageStatus::Complete);
+    let later = message("u2", MessageRole::User, "Later prompt", MessageStatus::Complete);
+    for entry in [&prompt, &reply, &later] {
+        doc.push_message(entry).unwrap();
+    }
+    let transcript = handle.watch_messages();
+    assert_eq!(transcript.borrow().entries[0].parts, prompt.parts);
+
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    let edit = serde_json::json!({
+        "chatId": "main",
+        "messageId": "u1",
+        "original": "Original prompt",
+        "replacement": "Edited prompt",
+        "targetDeviceId": core.device_id,
+    });
+    client.call(methods::EDIT_PROMPT, edit.clone()).await.unwrap();
+    client.call(methods::EDIT_PROMPT, edit.clone()).await.unwrap();
+    let mut stale = edit;
+    stale["replacement"] = serde_json::json!("Stale edit");
+    assert!(client.call(methods::EDIT_PROMPT, stale).await.is_err());
+    prompt.parts[0] = MessagePart::Text { id: "u1-text".into(), text: "Edited prompt".into() };
+    assert_eq!(transcript.borrow().entries[0].parts, prompt.parts);
+    assert_eq!(doc.read_entries().unwrap(), [prompt, reply, later]);
+    assert!(doc.read_commands().unwrap().is_empty());
+    let chats = core.workspace.read_chats().unwrap();
+    assert_eq!(chats.len(), 1);
+    assert_eq!(chats[0].id, "main");
+}
+
+#[tokio::test]
 async fn fork_is_frozen_durable_idempotent_and_has_an_independent_provider_session() {
     let dir = tempfile::tempdir().unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -156,6 +203,27 @@ async fn fork_is_frozen_durable_idempotent_and_has_an_independent_provider_sessi
     );
     client.call(methods::FORK_SIDE_CHAT, params).await.unwrap();
     assert_eq!(target.doc().read_entries().unwrap().len(), 3);
+    let edit = serde_json::json!({
+        "chatId": "edited",
+        "sourceChatId": "main",
+        "beforeMessageId": "u2",
+        "targetDeviceId": core.device_id,
+    });
+    let edited = client.call(methods::FORK_SIDE_CHAT_BEFORE, edit.clone()).await.unwrap();
+    assert_eq!(edited["original"], "unfinished turn");
+    assert_eq!(edited["chat"]["parentChatId"], "main");
+    let edited_doc = core.doc_host.open("edited").unwrap();
+    let edited_entries = edited_doc.doc().read_entries().unwrap();
+    assert_eq!(edited_entries[..2], copied[..2]);
+    assert_eq!(edited_entries.len(), 3);
+    assert_eq!(edited_entries[2].id, "fork:edited");
+    let retried = client.call(methods::FORK_SIDE_CHAT_BEFORE, edit).await.unwrap();
+    assert_eq!(retried["chat"]["id"], edited["chat"]["id"]);
+    assert_eq!(retried["original"], edited["original"]);
+    assert_eq!(edited_doc.doc().read_entries().unwrap().len(), 3);
+    drop(edited_doc);
+    assert_eq!(source.doc().read_entries().unwrap().len(), 4);
+
     core.sessions.set_ipc_port(27699);
     core.sessions
         .set_ipc_token_file(std::path::PathBuf::from("/data/ipc-token"));

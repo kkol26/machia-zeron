@@ -162,6 +162,20 @@ fn render_one(entry: &SessionMessageEntry, options: RenderOptions) -> RenderedMe
             // The fork seam is a transcript marker, not agent content: an
             // orchestrator reads the copied history as ordinary turns.
             MessagePart::Fork { .. } | MessagePart::Switch { .. } => {}
+            MessagePart::SubtaskProposal {
+                proposal_id,
+                task_ids,
+                title,
+                ..
+            } => {
+                if options.include_tools {
+                    let label = title.as_deref().unwrap_or("Proposed subtasks");
+                    tools.push(format!(
+                        "subtask_proposal: {label} ({} tasks, id {proposal_id})",
+                        task_ids.len()
+                    ));
+                }
+            }
         }
     }
     RenderedMessage {

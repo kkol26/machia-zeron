@@ -24,6 +24,7 @@ export type Props = {
 	size: number?,
 	inside: Node?,
 	src: (string | () -> string?)?,
+	fallback: Node?,
 	emoji: (string | () -> string?)?,
 	project: (string | () -> string?)?,
 }
@@ -72,6 +73,7 @@ local function tile(props: Props): Node
 				w_full = true,
 				h_full = true,
 				fit = "contain",
+				fallback = props.fallback,
 			},
 		}
 	end

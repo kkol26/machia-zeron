@@ -21,8 +21,9 @@ local function shell(): any
 	return app
 end
 
-local function focused(app: any): string
-	for line in app:tree():gmatch("[^\n]+") do
+local function focused(app: any, target: string?): string
+	local tree = if target then app:tree(target) else app:tree()
+	for line in tree:gmatch("[^\n]+") do
 		if line:find(" focused", 1, true) then
 			return line
 		end
@@ -58,7 +59,7 @@ test("4. in the shell: `/settings` taken, Escape out of Settings, then `/`: the 
 	expect(shown(app)).to_be(true)
 	app:key("Enter")
 	settle(app)
-	expect(focused(app)).to_contain("shell-settings")
+	expect(focused(app, "#shell-settings")).to_contain("shell-settings")
 	app:key("Escape")
 	settle(app)
 	expect(focused(app)).to_contain('textbox "Message"')

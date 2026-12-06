@@ -355,7 +355,7 @@ local function annotate_theme(): { [string]: any }
 	return t
 end
 
-export type Props = { key: string, tab: string, project: any?, session: any?, open_url: ((url: string) -> ())?, profile: string?, [any]: any }
+export type Props = { key: string, tab: string, project: any?, session: any?, open_url: ((url: string) -> ())?, profile: string?, visible: (() -> boolean)?, show_services: boolean?, [any]: any }
 
 -- Which cookie profile each tab's page was made with, by tab id (kept over
 -- a reload, as the host keeps the page): a page made for another account
@@ -825,6 +825,15 @@ Page = ui.component(function(props: Props): Node
 	-- The page's other actions, under ⋯: zoom, find, the address copied,
 	-- the inspector, the browser's settings.
 	local menu_open = ui.use_state(false)
+	local bar_width = ui.use_state(0)
+	local compact_bar = ui.computed(function(): boolean
+		local w = bar_width:get()
+		return w > 0 and w < 300
+	end)
+	local function tiny_bar(): boolean
+		local w = bar_width:get()
+		return w > 0 and w < 160
+	end
 	local more_menu = ContextMenu {
 		open = menu_open,
 		label = ui.t("panel.browser.more"),
@@ -914,7 +923,9 @@ Page = ui.component(function(props: Props): Node
 	-- The address field, in a box the suggestions hang from (as wide).
 	local field_row = ui.row {
 		ref = field_box,
-		grow = 1,
+		col_start = function() return if compact_bar:get() then 1 else 2 end,
+		col_span = function() return if compact_bar:get() then 3 else 1 end,
+		row_start = function() return if compact_bar:get() then 2 else 1 end,
 		min_w = 0,
 		items = "center",
 		ds.TextField {
@@ -923,11 +934,12 @@ Page = ui.component(function(props: Props): Node
 			name = ui.t("panel.browser.address") :: any,
 			size = "sm",
 			icon = "global",
+			icon_hidden = tiny_bar,
 			placeholder = ui.t("panel.browser.address_placeholder") :: any,
 			rounded = "$radius.full",
 			inputmode = "url",
 			select_on_focus = true,
-			autofocus = not (t0 and t0.url) and not focused_once:peek()[id],
+			autofocus = not props.show_services and not (t0 and t0.url) and not focused_once:peek()[id],
 			grow = 1,
 			role = "combobox",
 			expanded = suggestions.open,
@@ -940,7 +952,7 @@ Page = ui.component(function(props: Props): Node
 				gap = "$space.1",
 				-- The site's zoom, while it's off the default: its percentage,
 				-- which puts it back.
-				ui.show(zoomed, ui.button {
+				ui.show(function() return not tiny_bar() and zoomed() end, ui.button {
 					id = `panel-browser-zoom-{id}`,
 					label = function(): string
 						return ui.t("panel.browser.zoom.reset_to", { level = data.percent(zoom_now()) }):get()
@@ -1016,18 +1028,25 @@ Page = ui.component(function(props: Props): Node
 	-- (Three Tab stops: the history pair, the address, the page's controls;
 	-- each pair or trio a toolbar of its own, so the arrows move within it
 	-- and the field keeps its own arrows for the caret.)
-	local bar = ui.row {
+	local bar = ui.grid {
 		id = `panel-browser-bar-{id}`,
 		label = ui.t("panel.browser.bar"),
 		w_full = true,
-		h = 40,
+		h = function()
+			return ui.raw(if tiny_bar() then 106 elseif compact_bar:get() then 76 else 40, "fit browser controls to the pane")
+		end,
 		shrink = 0,
 		px = "$space.2",
-		gap = "$space.1",
+		cols = "auto minmax(0, 1fr) auto",
+		rows = function() return if tiny_bar() then "36 32 34" elseif compact_bar:get() then "40 32" else "40" end,
+		gap_x = "$space.1",
 		items = "center",
+		on_resize = function(size) bar_width:set(size.w) end,
 		ui.row {
 		role = "toolbar",
 		label = ui.t("panel.browser.navigation"),
+		col_start = 1,
+		row_start = 1,
 		shrink = 0,
 		gap = "$space.1",
 		items = "center",
@@ -1081,6 +1100,9 @@ Page = ui.component(function(props: Props): Node
 		ui.row {
 		role = "toolbar",
 		label = ui.t("panel.browser.page_controls"),
+		col_start = function() return if tiny_bar() then 1 else 3 end,
+		col_span = function() return if tiny_bar() then 3 else 1 end,
+		row_start = function() return if tiny_bar() then 3 else 1 end,
 		shrink = 0,
 		gap = "$space.1",
 		items = "center",
@@ -1355,39 +1377,45 @@ Page = ui.component(function(props: Props): Node
 			ui.div { grow = 1 },
 			ui.show(function(): boolean
 				return phase() == "saving"
-			end, ds.ProgressRing {
-				value = function(): number?
-					local x = it()
-					return if x.total and x.total > 0 then (x.received or 0) / x.total else nil
-				end,
-				size = 14,
-				tone = "neutral",
-				label = one.name,
-			}),
+			end, function(): Node
+				return ds.ProgressRing {
+					value = function(): number?
+						local x = it()
+						return if x.total and x.total > 0 then (x.received or 0) / x.total else nil
+					end,
+					size = 14,
+					tone = "neutral",
+					label = one.name,
+				}
+			end),
 			ui.show(function(): boolean
 				return phase() == "saved" and it().path ~= nil
-			end, ds.Button {
-				tone = "ghost",
-				size = "sm",
-				on_click = function()
-					local path = it().path
-					if path then
-						pcall(ui.call, "image.reveal", { path = path })
-					end
-				end,
-				ui.text { ui.t("panel.browser.download.show") },
-			}),
+			end, function(): Node
+				return ds.Button {
+					tone = "ghost",
+					size = "sm",
+					on_click = function()
+						local path = it().path
+						if path then
+							pcall(ui.call, "image.reveal", { path = path })
+						end
+					end,
+					ui.text { ui.t("panel.browser.download.show") },
+				}
+			end),
 			ui.show(function(): boolean
 				return phase() ~= "asking" and phase() ~= "saving"
-			end, IconButton {
-				icon = "close",
-				size = "sm",
-				tone = "quiet",
-				label = ui.t("panel.browser.download.dismiss", { name = one.name }),
-				on_click = function()
-					change(one.id, nil)
-				end,
-			}),
+			end, function(): Node
+				return IconButton {
+					icon = "close",
+					size = "sm",
+					tone = "quiet",
+					label = ui.t("panel.browser.download.dismiss", { name = one.name }),
+					on_click = function()
+						change(one.id, nil)
+					end,
+				}
+			end),
 		}
 	end, {
 		key = function(one: Download): string
@@ -1423,42 +1451,48 @@ Page = ui.component(function(props: Props): Node
 		p = "$space.1",
 		gap = "$space.1",
 		items = "center",
+		flex_wrap = tiny_bar,
 		border_sides = { 0, 0, 1, 0 },
 		border_color = "$border.subtle",
-		ui.div { w = "$zeron.icon_button.sm", shrink = 0, items = "center", justify = "center", color = "$text.tertiary", Icon { name = "search", size = 14 } },
-		ds.TextField {
-			input_ref = find_input,
-			value = query,
-			name = ui.t("panel.browser.find.label") :: any,
-			placeholder = ui.t("panel.browser.find.placeholder") :: any,
-			size = "sm",
+		ui.div { hidden = compact_bar, w = "$zeron.icon_button.sm", shrink = 0, items = "center", justify = "center", color = "$text.tertiary", Icon { name = "search", size = 14 } },
+		ui.row {
 			grow = 1,
-			max_w = FIND_FIELD,
-			select_on_focus = true,
-			autofocus = true,
-			trailing = ui.row {
-				pr = "$space.1",
-				FadeText {
-					tally,
-					literal = true,
-					max_w = FIND_TALLY,
-					tabular = true,
-					text_size = "$font.size.xs",
-					color = "$text.tertiary",
+			min_w = 0,
+			w_full = tiny_bar,
+			ds.TextField {
+				input_ref = find_input,
+				value = query,
+				name = ui.t("panel.browser.find.label") :: any,
+				placeholder = ui.t("panel.browser.find.placeholder") :: any,
+				size = "sm",
+				grow = 1,
+				max_w = FIND_FIELD,
+				select_on_focus = true,
+				autofocus = true,
+				trailing = ui.row {
+					pr = "$space.1",
+					FadeText {
+						tally,
+						literal = true,
+						max_w = FIND_TALLY,
+						tabular = true,
+						text_size = "$font.size.xs",
+						color = "$text.tertiary",
+					},
 				},
+				on_key = function(e: any): boolean?
+					local k = string.lower(e.key)
+					if k == "enter" then
+						step(if e.shift then -1 else 1)
+						return true
+					end
+					if k == "escape" then
+						close_find()
+						return true
+					end
+					return nil
+				end,
 			},
-			on_key = function(e: any): boolean?
-				local k = string.lower(e.key)
-				if k == "enter" then
-					step(if e.shift then -1 else 1)
-					return true
-				end
-				if k == "escape" then
-					close_find()
-					return true
-				end
-				return nil
-			end,
 		},
 		ui.div { grow = 0.001 },
 		ui.row {
@@ -1504,7 +1538,7 @@ Page = ui.component(function(props: Props): Node
 		return if type(s) == "string" then s elseif type(s) == "table" then s.id else nil
 	end)
 	local function watching(): boolean
-		return not has_page(web) and chat_id:get() ~= nil
+		return (not props.visible or props.visible()) and not has_page(web) and chat_id:get() ~= nil
 	end
 	ui.effect(function()
 		if not watching() then
@@ -1525,6 +1559,23 @@ Page = ui.component(function(props: Props): Node
 		return if has_page(web) then "page" else "start"
 	end, function(which: string): Node
 		if which == "start" then
+			if props.show_services then
+				return ui.column {
+					w_full = true, grow = 1, min_h = 0, p = "$space.4", gap = "$space.2",
+					ui.show(function() return #services() == 0 end, ui.text {
+						"No web dev server detected.", text_size = "$font.size.xs", color = "$text.tertiary",
+					}),
+					ui.each(ui.computed(services), function(service: any): Node
+						return ds.Button {
+							tone = "secondary", size = "sm",
+							label = service.name or service.url or "Dev server",
+							disabled = type(service.url) ~= "string" or service.url == "",
+							on_click = function() navigate(service.url) end,
+							ui.text { service.name or service.url or "Dev server" },
+						}
+					end, { key = function(service: any) return tostring(service.id or service.url or service.port) end }),
+				}
+			end
 			return ui.column {
 				id = `panel-browser-start-{id}`,
 				w_full = true,

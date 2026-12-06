@@ -48,6 +48,7 @@ local material = require("@self/material")
 local DropOverlay = require("@self/drop_overlay")
 local cargo = require("@self/composer_cargo")
 local Lightbox = require("@self/lightbox")
+local VisualDraft = require("@self/visual_draft")
 local dock = require("@self/composer_dock")
 local ask = require("@self/composer_ask")
 local mentions = require("@self/composer_mentions")
@@ -205,14 +206,16 @@ export type Props = {
 	reach_default: (() -> string?)?,
 	on_send: ((text: string) -> ())?,
 	on_stop: (() -> ())?,
+	can_resume: (() -> boolean)?,
+	on_resume: (() -> ())?,
 	-- A bare Escape no one else took (no mention list, question or
 	-- dictation): true if it did something with it.
 	on_escape: (() -> boolean)?,
 	on_attach: (() -> ())?,
-	-- Its menus open below it (a composer with room under it: a new
-	-- session's, floating mid-page); by default, above (one at the window's
-	-- foot). A function follows where the composer is (one travelling
-	-- between the two).
+	visual_target: VisualDraft.Target?,
+	visual_owner: (() -> string)?,
+	-- Put the context ring's tooltip below a floating composer. A function
+	-- follows the composer as it moves between the middle and the footer.
 	menus_below: (boolean | () -> boolean)?,
 	-- The project it works in ("none": no project), the projects to pick
 	-- from, and making a new one.
@@ -1317,6 +1320,7 @@ return ui.component(function(props: Props): Node
 	-- A pure calculation owns all target geometry. The effect commits the
 	-- explicit text-hysteresis state; rendering/computeds mutate no history.
 	local previous_text_expanded = ui.use_state(read(props.expanded) == true)
+	local can_capture = VisualDraft.can_capture()
 	local function layout_input(): Layout.Input
 		local _ = ui.theme.current:get()
 		return {
@@ -1324,6 +1328,7 @@ return ui.component(function(props: Props): Node
 			-- Retain the last complete sample while a request is stale.
 			sample = metrics.sample:get(),
 			trailing_width = trailing_seen:get(),
+			leading_extra = if props.visual_target then (if can_capture then 64 else 32) else nil,
 			control_corner = control.nest("$zeron.composer.radius", Layout.BORDER),
 			header_height = head_h_seen:get(),
 			header_gap = head_gap(),
@@ -1422,12 +1427,35 @@ return ui.component(function(props: Props): Node
 		on_click = props.on_attach,
 		Icon { name = "plus", size = 18 },
 	})
-	-- Up from the footer: the composer sits at the window's foot, so the
-	-- menu opens (and opens out, browsing) upward from a still bottom edge,
-	-- never flipping across the chip as it grows. With room below
-	-- (`menus_below`), down from it, its top edge still. (A placement is read
-	-- as the picker is built: one following the composer is built again as
-	-- it changes sides, its chip the same either way.)
+	local sketch_open = ui.use_state(false)
+	local sketch_minimized = ui.use_state(false)
+	local sketch_size = ui.ref()
+	local sketch_attach: VisualDraft.Attach? = nil
+	local visual_target = props.visual_target
+	local function close_sketch()
+		sketch_open:set(false)
+		sketch_minimized:set(false)
+		sketch_attach = nil
+	end
+	if props.visual_owner then
+		local owner = props.visual_owner
+		ui.effect(function()
+			owner()
+			close_sketch()
+		end)
+	end
+	local sketch = if visual_target then VisualDraft.sketch_button(function()
+		if sketch_open:peek() then
+			sketch_minimized:set(not sketch_minimized:peek())
+		else
+			sketch_attach = visual_target()
+			sketch_open:set(true)
+		end
+	end, sketch_open, disabled) else nil
+	local select_comment = if visual_target and can_capture then VisualDraft.select_button(function()
+		VisualDraft.open_screen(visual_target())
+	end, disabled) else nil
+	-- The context ring's tooltip opens toward the space beside the composer.
 	local function side(): string
 		local below = props.menus_below
 		local on = if type(below) == "function" then below() else below == true
@@ -1563,29 +1591,28 @@ return ui.component(function(props: Props): Node
 		folded:set { level = now, access_at = at, where_icon = where_icon, model_at = chip_at }
 	end)
 
-	local model = ui.presence(side, function(at: string): Node
-		return ModelPicker {
-			model = props.model,
-			effort = props.effort,
-			fast = props.fast,
-			options = props.options,
-			harnesses = props.harnesses :: any,
-			models = props.models :: any,
-			loading = props.models_loading,
-			model_label = props.model_label,
-			default_model = props.default_model,
-			accounts = props.accounts,
-			account_group = props.account_group,
-			on_account = props.on_account,
-			on_accounts_open = props.on_accounts_open,
-			placement = { side = at, align = "end", offset = 6 },
-			open_with = props.open_model,
-			showing = props.model_open,
-			fold = function(): number
-				return model_fold(fold:get())
-			end,
-		}
-	end)
+	local model = ModelPicker {
+		model = props.model,
+		effort = props.effort,
+		fast = props.fast,
+		options = props.options,
+		harnesses = props.harnesses :: any,
+		models = props.models :: any,
+		loading = props.models_loading,
+		model_label = props.model_label,
+		default_model = props.default_model,
+		accounts = props.accounts,
+		account_group = props.account_group,
+		on_account = props.on_account,
+		on_accounts_open = props.on_accounts_open,
+		always_expanded = true,
+		placement = { side = "top", align = "end", offset = 6 },
+		open_with = props.open_model,
+		showing = props.model_open,
+		fold = function(): number
+			return model_fold(fold:get())
+		end,
+	}
 
 	-- The access mode: its icon and name; with plan mode on, "Plan" after it
 	-- and the icon in the accent (all that tells of it, folded).
@@ -1672,6 +1699,21 @@ return ui.component(function(props: Props): Node
 		},
 		send_control()
 	)
+	local function can_resume(): boolean
+		return props.can_resume ~= nil and props.can_resume() and not stopping() and not dictating()
+	end
+	local function show_resume(): boolean
+		return props.on_resume ~= nil and can_resume() and not has_text() and not has_cargo()
+	end
+	local resume_button = if props.on_resume then ui.show(show_resume, Button {
+		shape = "pill",
+		size = "sm",
+		icon = true,
+		label = locale.t("ds.transcript.resume"),
+		disabled = disabled,
+		on_click = props.on_resume,
+		Icon { name = "action-play-filled", size = 14, color = "$zeron.primary.text" },
+	}) else nil
 	local stop_button = Button {
 		shape = "pill",
 		size = "sm",
@@ -1881,7 +1923,7 @@ return ui.component(function(props: Props): Node
 					end
 				end
 				if at then
-					Lightbox.open(images, at, g)
+					Lightbox.open(images, at, g, visual_target)
 				end
 			end
 		end
@@ -2343,7 +2385,13 @@ return ui.component(function(props: Props): Node
 			bottom = presented(function(g) return g.controls.leading.bottom end),
 			ui.show(function()
 				return not asking()
-			end, attach),
+			end, ui.row {
+				items = "center",
+				gap = "$space.1",
+				attach,
+				if sketch then ui.show(function() return not dictating() end, sketch) else nil,
+				if select_comment then ui.show(function() return not dictating() end, select_comment) else nil,
+			}),
 		},
 		voice_track(),
 		ui.row {
@@ -2363,8 +2411,9 @@ return ui.component(function(props: Props): Node
 				gap = "$space.2",
 				if spoken then spoken.mic() else mic,
 				ui.show(stopping, stop_button),
+				resume_button,
 				ui.show(function()
-					return not stopping()
+					return not stopping() and not show_resume()
 				end, send_button),
 			}),
 		},
@@ -2862,11 +2911,12 @@ return ui.component(function(props: Props): Node
 		local last: Sizes? = nil
 		ui.effect(function()
 			local footer_h, deck_h, actual = footer_size.height, deck_size.height, outer_size.height
+			local sketch_h = sketch_size.height or 0
 			local context = if props.snap then props.snap:get() else 0
 			if footer_h == nil or deck_h == nil or not actual or actual <= 0 then
 				return
 			end
-			local sizes: Sizes = { rest = rest:get() + footer_h + deck_h, target = target_h:get() + footer_h + deck_h,
+			local sizes: Sizes = { rest = rest:get() + footer_h + deck_h, target = target_h:get() + footer_h + deck_h + sketch_h,
 				presented = actual, active = transition.active:get(), ready = ready:get(),
 				settling = transition.settling:get(), context = context }
 			local was = last
@@ -2884,6 +2934,22 @@ return ui.component(function(props: Props): Node
 		ref = outer_size,
 		w_full = true,
 		gap = 0,
+		ui.div {
+			ref = sketch_size,
+			w_full = true,
+			ui.show(sketch_open, function()
+				local target = sketch_attach
+				return if target then VisualDraft.Sketchpad {
+					on_attach = target,
+					minimized = sketch_minimized,
+					on_close = function()
+						if sketch_attach == target then
+							close_sketch()
+						end
+					end,
+				} else ui.div {}
+			end),
+		},
 		body,
 		if cargo_lightbox then Lightbox.Host() else nil,
 	}

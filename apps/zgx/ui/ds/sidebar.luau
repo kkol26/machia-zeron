@@ -94,6 +94,7 @@ export type Session = {
 	project: string?,
 }
 export type PullRequest = { number: number, state: ("open" | "merged" | "closed" | "draft")?, title: string? }
+export type ChildSession = SessionRow.Session & { model: string? }
 -- (`src`: its own artwork, a picture chosen for it or its favicon, in place
 -- of its initial and hue; `emoji`: a chosen emoji, on a wash of its hue.)
 -- (`icon`: a group that is no folder, the chats in none, drawn as that
@@ -141,6 +142,24 @@ export type Details = {
 -- updated first, or the most recently made. (Pinned and sections keep the
 -- order they were put in.)
 export type Sort = "updated" | "created"
+-- Optional navigation slots for a sidebar whose main list has named views.
+-- The default session list remains available as `list`; app-specific views
+-- are built only when selected, while the sidebar keeps its width and shell.
+export type Workspace = {
+	header: Node?,
+	navigation: Node?,
+	toolbar: Node?,
+	list_header: (() -> Node)?,
+	view: State<string>,
+	list: string,
+	-- A workspace view that shows only project groups and their threads.
+	project_list: string?,
+	list_empty: (() -> boolean)?,
+	empty_list: (() -> Node)?,
+	views: { [string]: () -> Node },
+	-- The app-level shell can own the account controls in its persistent rail.
+	hide_account: boolean?,
+}
 -- A section of your own: its name, and its sessions (by id) in the order
 -- they were put there.
 export type Section = { id: string, name: string, sessions: { string } }
@@ -230,6 +249,8 @@ export type Props = {
 	-- while they're open.
 	on_settings: (() -> ())?,
 	settings_open: (() -> boolean)?,
+	foot_actions: Node?,
+	foot_actions_width: number?,
 	-- How its view stands, kept by the caller so a sidebar made again (the
 	-- scripts reloaded, its module replaced) comes back as it was: where its
 	-- list is scrolled, and what's folded (sections, groups, Pinned).
@@ -261,6 +282,10 @@ export type Props = {
 	-- window, to stand beside); nil, put away. (Zeron's hover card: the
 	-- caller draws it, over the window, ds.SessionCard.)
 	on_card: ((card: { id: string, x: number, y: number, w: number, h: number }?) -> ())?,
+	-- A caller-owned navigation header and tool row above the session list.
+	-- The selected key chooses `views[key]`; `list` retains the normal,
+	-- feature-complete session list.
+	workspace: Workspace?,
 	-- The sessions shown are a narrowed few (a filter is on): your sections
 	-- left with none of them fold away, as empty groups do.
 	narrowed: (() -> boolean)?,
@@ -283,6 +308,10 @@ export type Props = {
 	menu_many: ((ids: { string }) -> { ContextMenu.Entry }?)?,
 	-- A project group's menu, on its header (Rename…, Remove…), by its id.
 	project_menu: ((id: string) -> { ContextMenu.Entry }?)?,
+	project_actions: ((id: string, device: string?, name: string) -> Node?)?,
+	session_children: ((id: string) -> { ChildSession })?,
+	children_expanded: State<{ [string]: boolean }>?,
+	on_child: ((root: string, child: ChildSession) -> ())?,
 }
 
 -- Widths: Zeron's default, the inset either side, and the leading slot (a
@@ -1191,11 +1220,44 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 	-- trunk ending at it.)
 	-- (In the sidebar's list, `list_now` and `tree_of` follow the row as it
 	-- moves between lists, the row staying itself.)
-	type Place = { wide: boolean?, on_pick: (() -> ())?, list: string?, list_now: (() -> string)?, by_now: (() -> Organize)?, at: (() -> number)?, tree: Tree?, tree_of: (() -> Tree?)? }
+	type Place = { wide: boolean?, delegated: boolean?, on_pick: (() -> ())?, list: string?, list_now: (() -> string)?, by_now: (() -> Organize)?, at: (() -> number)?, tree: Tree?, tree_of: (() -> Tree?)? }
 	-- A row under its group's header (`tree_of`: its tree as it stands;
 	-- nil, out of any): a branch off the group's trunk (ds/session_row).
 	local function on_tree(body: Node, now_tree: () -> Tree?): Node
 		return SessionRow.on_tree(body, now_tree, lead_at, list_gap())
+	end
+
+	local session_children = props.session_children
+	local children_expanded = props.children_expanded or ui.use_state({} :: { [string]: boolean })
+	local function child_toggle(id: string, title: () -> string): Node?
+		if not session_children then
+			return nil
+		end
+		return ui.presence(function(): boolean
+			return #session_children(id) > 0
+		end, function(has_children: boolean): Node
+			if not has_children then
+				return ui.div {}
+			end
+			local function expanded(): boolean
+				return children_expanded:get()[id] == true
+			end
+			return IconButton {
+				id = `sidebar-child-toggle-{id}`,
+				icon = function(): Icon.Name
+					return if expanded() then "alt-arrow-down" else "alt-arrow-right"
+				end,
+				label = function(): string
+					return locale.s(if expanded() then "ds.sidebar.collapse_delegated" else "ds.sidebar.expand_delegated", { title = title() })
+				end,
+				expanded = expanded,
+				size = "sm",
+				tone = "quiet",
+				on_click = function()
+					children_expanded:set_key(id, if expanded() then nil else true)
+				end,
+			}
+		end, { shrink = 0 })
 	end
 	-- A session's card (Zeron's hover card, shell/session_hover_card.rs):
 	-- the pointer resting on a row 550 ms, the caller shows its card beside
@@ -1307,6 +1369,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		end
 		-- The session as it stands: what the row shows of it follows it.
 		local cur = now_of(s)
+		local children_toggle = if place and place.delegated then child_toggle(s.id, function(): string return cur().title end) else nil
 		local function second_line(): boolean
 			return not compact:get() and detail(cur(), by_here:get()) ~= ""
 		end
@@ -1402,9 +1465,12 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				return cur().title
 			end, strong, nil)
 		)
-		-- Its project's tile beside its title, while its list isn't grouped by
-		-- project (made again only for another project).
+		-- The workspace list already identifies its project in the header.
+		local workspace = props.workspace
 		local function tiled(): string?
+			if workspace and workspace.view:get() == workspace.list then
+				return nil
+			end
 			if not details.project_icon:get() or SessionRow.groups_by(by_here:get(), "project") then
 				return nil
 			end
@@ -1491,6 +1557,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					subagents_pill(function(): number
 						return cur().subagents or 0
 					end),
+					children_toggle,
 					-- Its state (or time) at rest; under the pointer, archive (on
 					-- the shelf, unarchive); ⌘ held alone, its jump's keys.
 					SessionRow.Corner {
@@ -2196,7 +2263,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		w_full = true,
 		gap = "$zeron.list.gap",
 		shrink = 0,
-		row {
+		if not props.workspace then row {
 			name = function(): string
 				return locale.s("ds.sidebar.new_chat")
 			end,
@@ -2209,8 +2276,8 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					props.on_new(nil)
 				end
 			end,
-		},
-		row {
+		} else nil,
+		if not props.workspace then row {
 			name = function(): string
 				return locale.s("ds.sidebar.search")
 			end,
@@ -2219,7 +2286,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				return locale.s("ds.sidebar.search")
 			end), hint(ui.shortcut_text("cmd+k"))),
 			on_click = props.on_search,
-		},
+		} else nil,
 		if props.pages
 			-- (Each page's row follows it: a plugin renaming its page or
 			-- changing its icon shows here in place.)
@@ -2668,6 +2735,8 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		chain: { Fold },
 		base: () -> number,
 		s: Session?,
+		child: ChildSession?,
+		root: string?,
 		by: Organize?,
 		list: string?,
 		index: number?,
@@ -2694,10 +2763,10 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		gs: { Group }?,
 	}
 	type Shape = { items: { Item }, at: { [string]: number }, counts: { [string]: number } }
-	local function build_shape(by: Organize, act: boolean?): Shape
+	local function build_shape(by: Organize, act: boolean?, project_only: boolean?): Shape
 		shape:get()
 		gaps_shape:get()
-		local p = places:get()
+		local p: Places = if project_only then { pinned = {}, sections = {} } else places:get()
 		local d = drag:get()
 		local placed = placed_in(p)
 		local items: { Item } = {}
@@ -2705,6 +2774,39 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		local gap_after = list_gap()
 		local function add(it: Item)
 			table.insert(items, it)
+		end
+		local function delegated_rows(parent: Item, root: string, id: string)
+			if not session_children or not children_expanded:get()[id] then
+				return
+			end
+			local children = session_children(id)
+			for i, child in children do
+				local item: Item = {
+					kind = "child",
+					key = `child:{child.id}`,
+					place = parent.place,
+					chain = parent.chain,
+					child = child,
+					root = root,
+					index = parent.index,
+					last = i == #children,
+					trunk = function(): number
+						return (if parent.trunk then parent.trunk() + SessionRow.BEND + SessionRow.REACH else 0) + (SLOT / 2 - 1)
+					end,
+					through = function(): { number }
+						local outer = if parent.through then table.clone(parent.through()) else {}
+						if parent.trunk and not parent.last then
+							table.insert(outer, parent.trunk())
+						end
+						return outer
+					end,
+					base = function(): number
+						return SLOT + gap_after
+					end,
+				}
+				add(item)
+				delegated_rows(item, root, child.id)
+			end
 		end
 		local function gap_rows(list: string, index: number, chain: { Fold }, place: string)
 			for _, g in gaps do
@@ -2769,7 +2871,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					j += 1
 					gap_rows(list, j, chain, place)
 				end
-				add({
+				local item: Item = {
 					kind = "session",
 					-- (By the session alone: moved to another list, a row is the
 					-- same node, as it slides from where it was let go.)
@@ -2785,7 +2887,11 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					base = function(): number
 						return session_h(s, row_by) + gap_after
 					end,
-				})
+				}
+				add(item)
+				if project_only and not dragged then
+					delegated_rows(item, s.id, s.id)
+				end
 			end
 			gap_rows(list, j + 1, chain, place)
 			counts[list] = j
@@ -2897,7 +3003,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			end
 			return chain
 		end
-		if #pins > 0 or d ~= nil then
+		if not project_only and (#pins > 0 or d ~= nil) then
 			local f = pinned_fold()
 			local for_drag = #pins == 0
 			add({ kind = "title", key = "title:pinned", place = "pinned", chain = zoned({}, for_drag), title = "ds.sidebar.pinned", n = #pins, fold = pinned_fold, open = pins_open, base = title_h })
@@ -2932,10 +3038,14 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				end)
 				return all
 			end
-			local lf = activity_fold()
-			add({ kind = "title", key = "title:activity", place = "regular", chain = {}, title = "ds.sidebar.activity", n = #list, fold = activity_fold, open = activity_open, base = title_h })
-			if lf.present then
-				sessions_rows("activity", ranked(list), "none", { lf }, "regular")
+			if props.workspace and props.workspace.list_header then
+				sessions_rows("activity", ranked(list), "none", {}, "regular")
+			else
+				local lf = activity_fold()
+				add({ kind = "title", key = "title:activity", place = "regular", chain = {}, title = "ds.sidebar.activity", n = #list, fold = activity_fold, open = activity_open, base = title_h })
+				if lf.present then
+					sessions_rows("activity", ranked(list), "none", { lf }, "regular")
+				end
 			end
 			local shelves = {
 				{ key = "working", title = "ds.sidebar.working", sessions = ranked(shelved.working) },
@@ -3008,10 +3118,10 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		local empties: { Group } = {}
 		local show_empties = empties_shown()
 		for _, g in all_groups do
-			if g.unused and not show_empties then
+			if g.unused and not show_empties and not project_only then
 				continue
 			end
-			if not g.empty then
+			if not g.empty or project_only then
 				table.insert(gs, g)
 			elseif show_empties then
 				table.insert(empties, g)
@@ -3019,15 +3129,17 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		end
 		local gf = groups_fold()
 		local count = if by == "none" then #listed(gs[1].sessions) else #gs + #empties
-		add({ kind = "title", key = "title:groups", place = "regular", chain = {}, title = title, n = count, fold = groups_fold, open = groups_open, base = title_h })
-		if gf.present then
+		if not project_only then
+			add({ kind = "title", key = "title:groups", place = "regular", chain = {}, title = title, n = count, fold = groups_fold, open = groups_open, base = title_h })
+		end
+		if project_only or gf.present then
 			-- A group's header, then what's under it: its sessions (its first
 			-- few, then "Show N more"), or with two levels on, its inner
 			-- groups', each indented a step, on its trunk. `chain`: the
 			-- header's folds; `only_peeks`: its group folded away above it,
 			-- only those in a state (and their groups) still listed;
 			-- `outer`: the trunk it hangs off (an inner group's).
-			local base = { gf }
+			local base = if project_only then {} else { gf }
 			local function emit_group(g: Group, chain: { Fold }, only_peeks: boolean, outer: (() -> number)?)
 				local f = group_fold(g.key)
 				add({ kind = "group", key = `group:{g.key}`, place = "regular", chain = chain, g = g, trunk = outer, base = function(): number
@@ -3106,6 +3218,10 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 						if not final then
 							for j = span.from + 1, span.to do
 								local it = items[j]
+								-- A delegated row already follows its parent's outer trunks.
+								if it.kind == "child" then
+									continue
+								end
 								local was = it.through
 								it.through = function(): { number }
 									local out = if was then table.clone(was()) else {}
@@ -3184,7 +3300,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		end
 		-- The Archived shelf, last, while it's shown and has any: its first
 		-- few, and a row for more.
-		local shelf: { Session } = if props.archived and details.archived and details.archived:get()
+		local shelf: { Session } = if not project_only and props.archived and details.archived and details.archived:get()
 			then follow(props.archived, {} :: { Session })
 			else {}
 		if #shelf > 0 then
@@ -3271,6 +3387,8 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			if d and it.s and it.s.id == d.id then
 				index = it.index :: number
 			end
+		elseif it.kind == "child" then
+			index = (it.index :: number) + 1
 		elseif it.kind == "gap" then
 			index = (it.gap :: Gap).index
 		elseif it.kind == "title" or it.kind == "own" then
@@ -3579,7 +3697,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 	-- there, its count and badge following its sessions.)
 	-- (`tree_of`: an inner group's place on its outer group's trunk: its
 	-- header indented a step, a branch to its tile.)
-	local function group_head(g: Group, now: () -> Group, tree_of: (() -> Tree?)?): Node
+	local function group_head(g: Group, now: () -> Group, tree_of: (() -> Tree?)?, project_only: boolean?): Node
 		local function sessions(): { Session }
 			return listed(now().sessions)
 		end
@@ -3593,6 +3711,10 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			local n = now().name
 			return named(g.key, if type(n) == "function" then n() else n)
 		end
+		local project, menu = g.project, props.project_menu
+		local actions = if project_only and project and not g.project_name and props.project_actions
+			then props.project_actions(project, g.device, name())
+			else nil
 		local header = row {
 			class = "section-header",
 			provide = if g.project then { project = g.project } else nil,
@@ -3614,8 +3736,11 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					return tostring(#sessions())
 				end,
 				hidden,
-				if g.new_in then new_corner(g, now) else nil,
-				if g.new_in
+				actions or (if g.new_in then new_corner(g, now) else nil),
+				if actions then function(): boolean
+					return true
+				end
+				elseif g.new_in
 					then function(): boolean
 						return hovered:get()
 					end
@@ -3626,7 +3751,6 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			end,
 		}
 		-- A project's: its menu on a right click (Zeron's Rename…, Remove…).
-		local project, menu = g.project, props.project_menu
 		if project and menu then
 			header = ContextMenu {
 				label = locale.t("ds.sidebar.project_actions"),
@@ -3666,7 +3790,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 	-- Its sessions in the list's order, as plugins under it read them.
 	local order = ui.use_state({} :: { string })
 	local live: { shape: Shape?, heights: { number } } = { shape = nil, heights = {} }
-	local function the_list(by: Organize, act: boolean?): Node
+	local function the_list(by: Organize, act: boolean?, project_only: boolean?): Node
 		-- (A computed holds plain data: the shape, with its rows' functions,
 		-- is kept beside it, the computed counting its versions for what
 		-- follows it.)
@@ -3827,7 +3951,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			local old = laid.shape
 			local t = clock:peek()
 			local before = if old and quiet() then stood(old, laid.heights, t) else nil
-			current = reshaped(old, laid.heights, build_shape(by, act == true))
+			current = reshaped(old, laid.heights, build_shape(by, act == true, project_only))
 			pending = before
 			version += 1
 			return version
@@ -4217,7 +4341,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 				-- (An inner group's header hangs off its outer group's trunk.)
 				node = group_head(it.g :: Group, function(): Group
 					return now().g :: Group
-				end, tree_at())
+				end, tree_at(), project_only)
 			elseif it.kind == "session" then
 				local s = it.s :: Session
 				local function at(): number
@@ -4225,6 +4349,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 					return if now and now.index then now.index else 1
 				end
 				node = session_row(s, it.by :: Organize, {
+					delegated = project_only,
 					list = it.list,
 					list_now = function(): string
 						local now = item_of(key)
@@ -4238,6 +4363,37 @@ fn layer(input:LayerInput)->vec4<f32> {
 					-- Its trunk while it sits in a group that draws one.
 					tree_of = tree_at(),
 				})
+			elseif it.kind == "child" then
+				local child = it.child :: ChildSession
+				local root = it.root :: string
+				local function cur(): ChildSession
+					return now().child or child
+				end
+				node = SessionRow.Row {
+					class = "sidebar-delegated-task",
+					cur = cur,
+					tree = tree_at(),
+					gap = list_gap(),
+					harness = function(): boolean
+						return details.harness:get()
+					end,
+					trail = ui.row {
+						items = "center",
+						gap = "$space.1",
+						FadeText {
+							function(): string return cur().model or "" end,
+							max_w = 88,
+							text_size = "$font.size.xs",
+							color = "$text.tertiary",
+						},
+						child_toggle(child.id, function(): string return cur().title end),
+					},
+					on_click = function()
+						if props.on_child then
+							props.on_child(root, cur())
+						end
+					end,
+				}
 			elseif it.kind == "drop" then
 				node = drop_here(it.text :: string)
 			elseif it.kind == "pager" then
@@ -4415,7 +4571,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 			-- Sessions dropped on it land where it shows; sections, among yours.
 			-- (A split pane's head carried over it isn't a row to place.)
 			drop_when = function(payload: any): boolean
-				return type(payload) == "table" and payload.split_pane == nil and (payload.session ~= nil or payload.section ~= nil)
+				return not project_only and type(payload) == "table" and payload.split_pane == nil and (payload.session ~= nil or payload.section ~= nil)
 			end,
 			on_drag_over = function(payload: any, e)
 				drag_y = e.y
@@ -4497,12 +4653,16 @@ fn layer(input:LayerInput)->vec4<f32> {
 		local function name(): string
 			return who().name
 		end
+		local list_gap = (ui.theme.get("zeron.list.gap") :: number?) or 2
+		local extra_w = if props.foot_actions then (props.foot_actions_width or SLOT) + list_gap else 0
+		local settings_w = if props.on_settings then SLOT + list_gap else 0
+		local reserved = extra_w + settings_w
 		local you = row {
 			name = name,
 			on_click = props.on_user,
 			selected = props.user_open,
-			-- (Room for settings' button beside it, and the list's gap.)
-			less = if props.on_settings then SLOT + ((ui.theme.get("zeron.list.gap") :: number?) or 2) else nil,
+			-- (Room for settings' and extra buttons beside it, and the list's gap.)
+			less = if reserved > 0 then reserved else nil,
 			-- Your avatar: a gradient of your own, from your id (another
 			-- account, another avatar).
 			lead = ui.presence(function(): string
@@ -4521,6 +4681,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 			end),
 			words = line(label(name, nil, "$font.weight.medium")),
 		}
+		local settings_toggle: Node? = nil
 		if props.on_settings then
 			local on = ui.use_state(props.settings_open ~= nil and props.settings_open())
 			if props.settings_open then
@@ -4533,26 +4694,33 @@ fn layer(input:LayerInput)->vec4<f32> {
 				end)
 			end
 			local on_settings = props.on_settings
+			settings_toggle = ToggleButton {
+				id = "sidebar-settings",
+				on = on,
+				-- (ToggleButton's label is its tooltip: a string.)
+				label = locale.s("ds.sidebar.settings"),
+				icon = "settings",
+				tone = "quiet",
+				w = SLOT,
+				h = SLOT,
+				rounded = "$radius.lg",
+				shrink = 0,
+				-- (Hidden on the rail, as your name is: the rail has no foot.)
+				opacity = shown_wide,
+				on_change = function()
+					on_settings()
+				end,
+			}
+		end
+		if settings_toggle or props.foot_actions then
 			foot = ui.row {
 				gap = "$zeron.list.gap",
 				items = "center",
 				you,
-				ToggleButton {
-					on = on,
-					-- (ToggleButton's label is its tooltip: a string.)
-					label = locale.s("ds.sidebar.settings"),
-					icon = "settings",
-					tone = "quiet",
-					w = SLOT,
-					h = SLOT,
-					rounded = "$radius.lg",
-					shrink = 0,
-					-- (Hidden on the rail, as your name is: the rail has no foot.)
-					opacity = shown_wide,
-					on_change = function()
-						on_settings()
-					end,
-				},
+				if props.foot_actions
+					then ui.div { shrink = 0, opacity = shown_wide, props.foot_actions }
+					else nil,
+				settings_toggle,
 			}
 		else
 			foot = you
@@ -5210,19 +5378,99 @@ fn layer(input:LayerInput)->vec4<f32> {
 		px = ui.raw(PAD, "its inset, counted in its rows' widths"),
 		pt = ui.raw(if props.card then PAD else (props.top or 0) + 4, "the title bar's strip over it, then its own inset"),
 		gap = "$space.2",
-		top,
 	}
-	if props.notice then
-		table.insert(body, props.notice)
-	end
-	-- (The list's region: what plugins place in the sidebar by, and its
-	-- sessions, in order, under them.)
-	table.insert(body, ui.column {
-		id = if is_island then nil else "sidebar",
-		provide = { sessions = order },
-		w_full = true,
-		grow = 1,
-		min_h = 0,
+	if props.workspace then
+		local workspace = props.workspace
+		local function is_blank(): boolean
+			return workspace.view:get() == "blank"
+		end
+		local nav_h = ui.use_state(0)
+		-- Fixed top navigation.
+		if workspace.header then
+			table.insert(body, workspace.header)
+		end
+		table.insert(body, ui.scroll {
+			id = "workspace-sections-scroll",
+			w_full = true,
+			grow = function(): number
+				return if is_blank() then 1 else 0
+			end,
+			shrink = 1,
+			min_h = 0,
+			h = function(): number
+				local h = nav_h:get()
+				return if is_blank() then h else math.min(h, 280)
+			end,
+			fade = { 8, 8 },
+			fade_overflow = true,
+			ui.column {
+				w_full = true,
+				shrink = 0,
+				gap = "$space.1",
+				on_resize = function(size: { w: number, h: number })
+					if math.abs(size.h - nav_h:peek()) >= 0.5 then
+						nav_h:set(size.h)
+					end
+				end,
+				top,
+				workspace.navigation,
+			},
+		})
+		if workspace.toolbar then
+			table.insert(body, workspace.toolbar)
+		end
+		table.insert(body, ui.column {
+			id = if is_island then nil else "sidebar-workspace-view",
+			provide = { sessions = order },
+			w_full = true,
+			grow = 1,
+			min_h = 0,
+			hidden = is_blank,
+			ui.presence(function(): string
+				return workspace.view:get()
+			end, function(key: string): Node
+				if key == workspace.project_list then
+					return ui.column {
+						id = "workspace-project-list",
+						w_full = true,
+						grow = 1,
+						min_h = 0,
+						the_list("project", false, true),
+					}
+				end
+				if key == workspace.list then
+					local header: Node? = if workspace.list_header then workspace.list_header() else nil
+					local list: Node = middle
+					if workspace.list_empty and workspace.empty_list then
+						list = ui.presence(workspace.list_empty, function(empty: boolean): Node
+							return if empty then (workspace.empty_list :: () -> Node)() else middle
+						end, REGROUP)
+					end
+					return ui.column {
+						id = "workspace-list-content",
+						w_full = true,
+						grow = 1,
+						min_h = 0,
+						header,
+						list,
+					}
+				end
+				local make = workspace.views[key]
+				return if make then make() else middle
+			end, REGROUP),
+		})
+	else
+		if props.notice then
+			table.insert(body, props.notice)
+		end
+		-- (The list's region: what plugins place in the sidebar by, and its
+		-- sessions, in order, under them.)
+		table.insert(body, ui.column {
+			id = if is_island then nil else "sidebar",
+			provide = { sessions = order },
+			w_full = true,
+			grow = 1,
+			min_h = 0,
 		-- None at all yet: said so, faintly, at the list's head (Zeron's);
 		-- under projects, their groups (each with its new chat) say it.
 		ui.show(function(): boolean
@@ -5240,14 +5488,15 @@ fn layer(input:LayerInput)->vec4<f32> {
 			color = "$text.tertiary",
 		}),
 		middle,
-	})
+		})
+	end
 	-- The foot: a tip over you, a row's gap between them as between the
 	-- rows at the top, so the two read as one list.
 	local feet: { any } = {}
 	if props.tip then
 		table.insert(feet, props.tip)
 	end
-	if foot then
+	if foot and not (props.workspace and props.workspace.hide_account) then
 		-- (The sidebar's own foot: it never folds, the rail having none, so
 		-- it's as tall as it is from the start, a reload included.)
 		table.insert(feet, ui.column {

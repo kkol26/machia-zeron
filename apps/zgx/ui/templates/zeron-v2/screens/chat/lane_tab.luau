@@ -743,6 +743,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 			sent:after(function() end, failed)
 		end,
+		can_resume = function() return store.can_resume(session:get()) end,
+		on_resume = function() store.resume(session:peek()) end,
 		on_stop = function()
 			store.interrupt(chat)
 		end,
@@ -957,6 +959,18 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		end),
 		on_retry = function(message: string)
 			store.retry(chat, message)
+		end,
+		on_dismiss_failed = if tab.kind == "subagent" then nil else function(message: string)
+			store.dismiss_failed(chat, message):after(function() end, function()
+				ds.toast.show { title = ui.t("ds.transcript.remove_failed_error"):get(), tone = "danger" }
+			end)
+		end,
+		can_edit_prompt = function(): boolean
+			local current = view.session:get()
+			return current ~= nil and not current.running
+		end,
+		on_edit_prompt = if tab.kind == "subagent" then nil else function(message: T.Message, edited: string): any
+			return store.edit_prompt(chat, message.id, message.text, message.original_prompt or message.text, edited)
 		end,
 		pictures = pictures,
 		sent_pictures = sent_pictures,

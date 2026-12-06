@@ -117,6 +117,8 @@ pub mod methods {
     /// per pending command. Params `{chatId}`; IPC-only.
     pub const RETRY_DELIVERY: &str = "RetryDelivery";
     pub const FORK_SIDE_CHAT: &str = "ForkSideChat";
+    pub const FORK_SIDE_CHAT_BEFORE: &str = "ForkSideChatBefore";
+    pub const EDIT_PROMPT: &str = "EditPrompt";
     pub const WATCH_DOC_MESSAGES: &str = "WatchDocMessages";
     /// Explicit user navigation, `{chatId}`. Prioritizes this device's sync
     /// connection; automatic subscriptions and retries must not call it.
@@ -295,6 +297,22 @@ pub mod methods {
     pub const UPSERT_PROJECT_ACTION: &str = "UpsertProjectAction";
     pub const DELETE_PROJECT_ACTION: &str = "DeleteProjectAction";
     pub const RUN_PROJECT_ACTION: &str = "RunProjectAction";
+    // Project-scoped task pool, Task Manager, and multi-model execution (`project-tasks1`).
+    pub const PROPOSE_SUBTASKS: &str = "ProposeSubtasks";
+    pub const CREATE_PROJECT_TASK: &str = "CreateProjectTask";
+    pub const LIST_PROJECT_TASKS: &str = "ListProjectTasks";
+    pub const WATCH_PROJECT_TASKS: &str = "WatchProjectTasks";
+    pub const UPDATE_PROJECT_TASK: &str = "UpdateProjectTask";
+    pub const APPROVE_SUBTASK_PROPOSAL: &str = "ApproveSubtaskProposal";
+    pub const CANCEL_PROJECT_TASK: &str = "CancelProjectTask";
+    pub const RESOLVE_TASK_CONFLICT: &str = "ResolveTaskConflict";
+    pub const SELECT_TASK_ATTEMPT: &str = "SelectTaskAttempt";
+    pub const GET_TASK_SETTINGS: &str = "GetTaskSettings";
+    pub const SET_TASK_SETTINGS: &str = "SetTaskSettings";
+    pub const SET_TASK_COMPLETION_RULE: &str = "SetTaskCompletionRule";
+    pub const SET_PROJECT_TASK_AUTO_QUEUE: &str = "SetProjectTaskAutoQueue";
+    pub const GET_PROJECT_RULES: &str = "GetProjectRules";
+    pub const SET_PROJECT_RULES: &str = "SetProjectRules";
     // A chat's background processes (`Session::background_tasks`) live in
     // its host's runtime: `{chatId, taskId}`, relay-forwardable.
     pub const STOP_BACKGROUND_TASK: &str = "StopBackgroundTask";
@@ -420,6 +438,7 @@ pub mod methods {
     /// One chunk of an image an agent's reply names in Markdown
     /// (`![alt](path)`), read only from inside that chat's working folder.
     pub const READ_CHAT_IMAGE_CHUNK: &str = "ReadChatImageChunk";
+    pub const READ_CHAT_ARTIFACT_CHUNK: &str = "ReadChatArtifactChunk";
     /// Store an agent's HTML page and show it inline in that chat's live
     /// turn (`show_visual`). Local only: the calling agent runs on this device.
     pub const PUBLISH_VISUAL: &str = "PublishVisual";
@@ -922,6 +941,12 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::UPDATE_DELEGATED_TASK
             | methods::NOTE_HANDED
             | methods::LIST_DELEGATED_TASKS
+            // Project tasks: proposing subtasks into the calling chat,
+            // reading the project pool, and reading/tuning role instructions.
+            | methods::PROPOSE_SUBTASKS
+            | methods::LIST_PROJECT_TASKS
+            | methods::GET_TASK_SETTINGS
+            | methods::SET_TASK_SETTINGS
             // Commands on any of the person's devices (Zeron MCP's
             // run_command & co.): full access only (the engine's agent gate).
             | methods::RUN_COMMAND
@@ -1166,6 +1191,29 @@ mod tests {
         for method in [methods::CLOUD_SET_REACH, methods::CLOUD_SESSION_SET_REACH] {
             assert!(local_only(method), "{method}");
             assert!(peer_refused(method, &serde_json::Value::Null), "{method}");
+            assert!(!agent_allowed(method), "{method}");
+        }
+    }
+
+    #[test]
+    fn project_task_propose_list_and_instructions_are_agent_allowed_while_approvals_remain_person_only() {
+        for method in [
+            methods::PROPOSE_SUBTASKS,
+            methods::LIST_PROJECT_TASKS,
+            methods::GET_TASK_SETTINGS,
+            methods::SET_TASK_SETTINGS,
+        ] {
+            assert!(agent_allowed(method), "{method}");
+        }
+        for method in [
+            methods::APPROVE_SUBTASK_PROPOSAL,
+            methods::CANCEL_PROJECT_TASK,
+            methods::RESOLVE_TASK_CONFLICT,
+            methods::SELECT_TASK_ATTEMPT,
+            methods::CREATE_PROJECT_TASK,
+            methods::UPDATE_PROJECT_TASK,
+            methods::SET_PROJECT_RULES,
+        ] {
             assert!(!agent_allowed(method), "{method}");
         }
     }

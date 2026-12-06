@@ -119,6 +119,165 @@ local function publish(id: string, patch: { [string]: any }?)
 end
 
 local stub = store :: any
+ui.command {
+	id = "stub_project_task_watch",
+	title = "Stub the native project task watch",
+	run = function()
+		local task_store = require("@account/tasks") :: any
+		task_store.watch = function() end
+	end,
+}
+ui.command {
+	id = "show_subtask_proposal",
+	title = "Show a subtask proposal",
+	run = function()
+		local task_store = require("@account/tasks")
+		task_store.pool:set { projectId = "another-project", tasks = {}, conflicts = {} }
+		store.messages:push {
+			id = "proposal-preview",
+			role = "assistant",
+			text = "",
+			blocks = {
+				{
+					kind = "subtask_proposal",
+					id = "preview",
+					proposal_id = "preview",
+					project_id = "atlas",
+					task_ids = { "audit", "copy", "picker" },
+					title = "Preview empty states",
+				},
+			},
+		}
+	end,
+}
+ui.command {
+	id = "load_proposed_tasks",
+	title = "Load the proposal's tasks",
+	run = function()
+		local task_store = require("@account/tasks")
+		local catalog = table.clone(store.catalog:peek())
+		catalog.harnesses = table.clone(catalog.harnesses)
+		catalog.models = table.clone(catalog.models)
+		table.insert(catalog.harnesses, { id = "codex", label = "Codex", mark = "openai" })
+		table.insert(catalog.harnesses, { id = "antigravity", label = "Antigravity", mark = "antigravity" })
+		table.insert(catalog.models, { value = "codex/gpt-5.3-codex", harness = "codex", label = "GPT-5.3-Codex" })
+		table.insert(catalog.models, { value = "claude-code/claude-sonnet-4-6", harness = "claude-code", label = "Claude Sonnet 4.6" })
+		table.insert(catalog.models, { value = "antigravity/gemini-3-pro", harness = "antigravity", label = "Gemini 3 Pro" })
+		store.catalog:set(catalog)
+		local audit: task_store.ProjectTask = {
+			id = "audit", projectId = "atlas", originChatId = "s2", originProposalId = "preview",
+			title = "Audit empty states", domain = "General", goal = "Audit the results page.",
+			acceptanceCriteria = { "Verify the results page." },
+			execution = { kind = "single", implementer = { harness = "claude-code", model = "sonnet" } },
+			status = { kind = "proposed" },
+		}
+		local tasks_api = task_store :: any
+		tasks_api.update = function(project_id: string, task_id: string, patch: { [string]: any })
+			local stage_model = patch.stageModel
+			local stage_settings = patch.stageSettings
+			if stage_model then
+				note(`update_stage:{task_id}:{stage_model.stageId}:{if stage_model.model then stage_model.model.model else "removed"}`)
+				if stage_model.model then note(`update_stage_effort:{tostring(stage_model.model.effort)}`) end
+			elseif stage_settings then
+				note(`update_stage_settings:{task_id}:{stage_settings.stageId}:{tostring(stage_settings.council)}:{tostring(stage_settings.quorum)}`)
+			elseif patch.reviewPasses then
+				note(`update_review_passes:{task_id}:{patch.reviewPasses}`)
+			else
+				note("update_task:" .. task_id .. ":" .. tostring(patch.execution and patch.execution.kind))
+			end
+			local pool = task_store.project_pools:peek()[project_id]
+			if not pool then
+				return
+			end
+			local tasks = {}
+			for _, task in pool.tasks do
+				if task.id == task_id then
+					local updated = table.clone(task)
+					if stage_model then
+						local stages = table.clone(task.sdlcStages or {})
+						for index, stage in stages do
+							if stage.id == stage_model.stageId then
+								local models = table.clone(stage.models or {})
+								if stage_model.model then
+									models[stage_model.index + 1] = stage_model.model
+								else
+									table.remove(models, stage_model.index + 1)
+								end
+								local next_stage = table.clone(stage)
+								next_stage.models = models
+								stages[index] = next_stage
+							end
+						end
+						updated.sdlcStages = stages
+					elseif stage_settings then
+						local stages = table.clone(task.sdlcStages or {})
+						for index, stage in stages do
+							if stage.id == stage_settings.stageId then
+								local next_stage = table.clone(stage)
+								if stage_settings.council ~= nil then next_stage.council = stage_settings.council end
+								if stage_settings.quorum then next_stage.quorum = stage_settings.quorum end
+								if stage_settings.loopSettings then
+									next_stage.loopTarget = stage_settings.loopSettings.target
+									next_stage.maxIterations = stage_settings.loopSettings.maxIterations
+								end
+								stages[index] = next_stage
+							end
+						end
+						updated.sdlcStages = stages
+					elseif patch.reviewPasses then
+						local verification = table.clone(task.verification or {})
+						verification.maxReviewIterations = patch.reviewPasses
+						updated.verification = verification
+					elseif patch.execution then
+						updated.execution = patch.execution
+					end
+					table.insert(tasks, updated)
+				else
+					table.insert(tasks, task)
+				end
+			end
+			task_store.project_pools:set_key(project_id, { projectId = project_id, tasks = tasks, conflicts = pool.conflicts or {} })
+			return { after = function(_, done) done() end }
+		end
+		tasks_api.approve_proposal = function(project_id: string, proposal_id: string, task_ids: { string }, remember: boolean)
+			note("approve_proposal:" .. project_id .. ":" .. proposal_id .. ":" .. tostring(remember))
+			local pool = task_store.project_pools:peek()[project_id]
+			local tasks = {}
+			for _, task in pool.tasks do
+				local updated = table.clone(task)
+				updated.status = { kind = "queued" }
+				table.insert(tasks, updated)
+			end
+			task_store.project_pools:set_key(project_id, { projectId = project_id, tasks = tasks, conflicts = {} })
+			return { after = function(_, on_success) on_success({ approvedTaskIds = task_ids }) end }
+		end
+		task_store.project_pools:set {
+			atlas = {
+				projectId = "atlas",
+				tasks = {
+					{ id = "picker", projectId = "atlas", originChatId = "s2", originProposalId = "preview", title = "Build empty-state picker",
+						domain = "Frontend", goal = "Build the picker.", declaredDeps = { "audit" }, status = { kind = "proposed" },
+						execution = { kind = "implementationReviewPairs", pairs = {
+							{ index = 1, implementer = { harness = "codex", model = "gpt-5.3-codex" }, reviewer = { harness = "antigravity", model = "gemini-3-pro" },
+								additionalReviewers = { { harness = "grok", model = "grok-4.7" } } },
+							{ index = 2, implementer = { harness = "grok", model = "grok-4.7" }, reviewer = { harness = "claude-code", model = "claude-sonnet-4-6" },
+								additionalReviewers = { { harness = "codex", model = "gpt-5.3-codex" } } },
+						} } },
+					{ id = "copy", projectId = "atlas", originChatId = "s2", originProposalId = "preview", title = "Draft empty-state copy",
+						domain = { custom = "content" }, goal = "Draft the copy.", declaredDeps = { "audit" }, execution = audit.execution, status = { kind = "proposed" },
+						sdlcStages = {
+							{ id = "draft", name = "Draft copy", kind = "work", models = { { harness = "claude-code", model = "sonnet" } }, council = false },
+							{ id = "check", name = "Style check", kind = "check", commands = { "npm run lint:copy" }, council = false },
+							{ id = "review", name = "Content review", kind = "review", council = false },
+							{ id = "publish", name = "Publish copy", kind = "work", council = false },
+						} },
+					audit,
+				},
+				conflicts = {},
+			},
+		}
+	end,
+}
 -- The open session with a dev server running in the background.
 ui.command {
 	id = "task_running",
@@ -636,6 +795,44 @@ ui.command {
 	title = "A send wasn't delivered",
 	run = function()
 		store.messages:push { id = "lost1", role = "user", text = "Lost on the way", waiting = "failed" }
+	end,
+}
+stub.dismiss_failed = function(id: string, message: string): any
+	note(`dismiss_failed:{id}:{message}`)
+	local rows = store.messages:peek()
+	local kept = {}
+	for _, row in rows do
+		if row.id ~= message then table.insert(kept, row) end
+	end
+	store.messages:set(kept)
+	return settled(nil)
+end
+stub.resume_turn = function(id: string, message: string): any
+	note(`resume_turn:{id}:{message}`)
+	publish(id, { running = true })
+	return settled(nil)
+end
+stub.edit_prompt = function(id: string, message: string, _visible: string, original: string, edited: string): any
+	note(`edit_prompt:{id}:{message}:{original}:{edited}`)
+	local rows = table.clone(store.messages:peek())
+	for index, row in rows do
+		if row.id == message then
+			local replacement = table.clone(row)
+			replacement.text = edited
+			replacement.copy = edited
+			rows[index] = replacement
+			break
+		end
+	end
+	store.messages:set(rows)
+	return settled(nil)
+end
+ui.command {
+	id = "stopped_prompt",
+	title = "The first turn stopped without a response",
+	run = function()
+		store.messages:set({ { id = "stopped-1", role = "user", text = "Inspect this project", copy = "Inspect this project" } })
+		publish("s2", { running = false, stopped_prompt = "stopped-1" })
 	end,
 }
 stub.interrupt = function(id: string)
@@ -2548,6 +2745,7 @@ return ui.overlay {
 		end, { w_full = true, grow = 1, min_h = 0 }),
 	},
 	chat.Composer(),
+	require("@app/screens/shell/sdlc_matrix").Dialogs(),
 	-- A link's context menu, as the shell hangs it (ds/menu_at).
 	require("@ds/menu_at").Host {},
 	-- What's said for a moment, as the shell has it (ds/toast).

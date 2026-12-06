@@ -11,6 +11,7 @@
 local ds = require("@ds")
 local Dictation = require("@app/screens/chat/dictation")
 local T = require("@ds/transcript")
+local Conversation = require("@app/screens/chat/conversation")
 local lanes = require("@app/screens/chat/lanes")
 local TurnGlue = require("@app/screens/chat/turn_glue")
 local store = require("@app/screens/chat/store")
@@ -18,6 +19,8 @@ local prefs = require("@app/screens/settings/prefs")
 local locale = require("@ds/locale")
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
+local shell_view = require("@app/screens/shell/view")
+local tasks_store = require("@account/tasks")
 local Where = require("@app/screens/chat/where")
 local Dock = require("@app/screens/chat/dock")
 local CloudTray = require("@app/screens/chat/cloud_tray")
@@ -463,6 +466,12 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				end
 			end
 		end
+		if not want and not harness and unsent() then
+			local at = lanes.starts:peek()[chat]
+			if at and at.model and at.model ~= "" then
+				want = at.model
+			end
+		end
 		acc = acc or "full"
 		local was = seeded:peek()
 		local now = table.clone(was)
@@ -508,7 +517,16 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return
 		end
 		local row = parent_of()
+		local at = lanes.starts:peek()[chat]
 		if not row then
+			if not at then
+				return
+			end
+			project:set(at.project or Where.NO_PROJECT)
+			device:set(at.device)
+			checkout:set("local")
+			branch:set(nil)
+			seed:set({})
 			return
 		end
 		local place = {
@@ -520,7 +538,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		-- (Started elsewhere, the panel home's group "+": that project or
 		-- device instead, its branch the project's own. The seed stays the
 		-- parent's, so the send carries the place.)
-		local at = lanes.starts:peek()[chat]
 		local start_project = if at and at.project then at.project elseif at and at.device and at.device ~= place.device then nil else place.project
 		local start_device = if at and at.device then at.device else place.device
 		local moved = start_project ~= place.project or start_device ~= place.device
@@ -695,6 +712,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			or (focused ~= nil and not focused())
 	end, name)
 	return ds.Composer {
+		expanded = true,
 		dictation = dictation,
 		on_sizes = if dock_target
 			then function(sizes: ds.ComposerSizes)
@@ -717,34 +735,25 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		-- (Its chips' × under the pointer, as the chat page's.)
 		on_remove_cargo = remove_carried,
 		cargo_chip = Carried.chip_spec,
+		visual_target = if split then nil else function()
+			local attach = Shared.visual_target(chat)
+			return function(picture, note, source, selection)
+				attach(picture, note, source, selection)
+				focus:add(1)
+			end
+		end,
 		-- (What's dropped on it is its tab's to take, or a split pane's card,
 		-- under their own overlays.)
 		drop_overlay = false,
 		-- Its + and a picture pasted: chips on its own draft, as the chat page's.
 		-- (A split's pane: a press focuses it, the window's composer taking
 		-- over.)
-		on_attach = if split
-			then nil
-			else function()
-				ui.open_files({ title = ui.t("chat.composer.attach_files"):get(), multiple = true }):after(function(files: any)
-					if files and #files > 0 then
-						Shared.attach_files(files, chat)
-						focus:add(1)
-					end
-				end, function() end)
-			end,
-		on_paste_image = if split
-			then nil
-			else function(): boolean
-				store.paste_image():after(function(path: string?)
-					if type(path) == "string" and path ~= "" then
-						Shared.attach_pasted_image(path, chat)
-						focus:add(1)
-					end
-				end, function() end)
-				return true
-			end,
-		focus = if split then nil else focus,
+		on_attach = if split then nil else function()
+			Shared.choose_attachments(chat, function() focus:add(1) end)
+		end,
+		on_paste_image = if split then nil else function(): boolean
+			return Shared.paste_attachment(chat, function() focus:add(1) end)
+		end,
 		-- (ds.Composer's placeholder is a string: read as the tab is made.)
 		-- (A split's pane is a chat of its own: the chat page's words.)
 		placeholder = locale.s(if split then "chat.composer.placeholder" else "chat.lane_tab.placeholder"),
@@ -917,7 +926,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 						end
 					end
 					-- (On its way from this moment: the line under it says so.)
-					view.messages:push { id = mid, role = "user", text = typed, attachments = Carried.shown(pack), waiting = "sending" }
+					view.messages:push {
+						id = mid, role = "user", text = Carried.with_visual_comments(typed, pack),
+						attachments = Carried.shown(pack), waiting = "sending",
+					}
 				end
 			end, mid, name)
 			-- Its first message makes it (New side chat), then sends.
@@ -929,6 +941,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 			sent:after(function() end, failed)
 		end,
+		can_resume = function() return store.can_resume(session:get()) end,
+		on_resume = function() store.resume(session:peek()) end,
 		on_stop = function()
 			store.interrupt(chat)
 		end,
@@ -1215,82 +1229,75 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		focus:add(1)
 	end
 	local function make_transcript(): Node
-		return T.Transcript {
-		-- (Its own glide, runway and place: never the chat page's.)
-		name = `lane.{slot}`,
-		-- (A split's pane reads as the chat page: a little wider than its
-		-- composer, running under its head and past its foot, faded.)
-		measure = function(): number
-			return prefs.conversation_width:get() + (if split then 24 else 0)
-		end,
-		side = if split then 20 else nil,
-		fade_lead = if split then 12 else nil,
-		messages = messages,
-		draft = reply,
-		offset = offset,
-		keep = anchor,
-		foot = if tab.kind == "subagent" then nil else room.foot,
-		foot_target = if tab.kind == "subagent" then nil else room.foot_target,
-		-- Its "Jump to latest" and the pill of the composer at its foot, a
-		-- centred pair: its own composer's, or, a split's focused pane, the
-		-- window's (screens/chat/shared's `pill_width_of`).
-		beside = if tab.kind == "subagent"
-			then nil
-			else function(): number?
-				return Shared.pill_width_of("waiting", if split and focused_now() then "window" else `lane.{slot}`):get()
+		return Conversation.transcript({
+			-- (Its own glide, runway and place: never the chat page's.)
+			name = `lane.{slot}`,
+			messages = messages,
+			draft = reply,
+			offset = offset,
+			keep = anchor,
+			foot = if tab.kind == "subagent" then nil else room.foot,
+			foot_target = if tab.kind == "subagent" then nil else room.foot_target,
+			-- Its "Jump to latest" and the pill of the composer at its foot, a
+			-- centred pair: its own composer's, or, a split's focused pane, the
+			-- window's (screens/chat/shared's `pill_width_of`).
+			beside = if tab.kind == "subagent"
+				then nil
+				else function(): number?
+					return Shared.pill_width_of("waiting", if split and focused_now() then "window" else `lane.{slot}`):get()
+				end,
+			on_jump_width = Shared.pill_teller("jump", `lane.{slot}`),
+			on_mention = quote,
+			on_attach = attach_quote,
+			find = if split then nil else find.marks(),
+			-- (A subagent's liveness is its own doc's: no session of its own.)
+			turn_state = if tab.kind == "subagent" then nil else TurnGlue.of(function(): any
+				return view.session:get()
+			end),
+			-- (A split's pane: the keys stay with this chat, in the window's composer.)
+			on_jump = if split
+				then function()
+					ui.after(0, function()
+						Shared.focus:add(1)
+					end)
+				end
+				else nil,
+			pictures = pictures,
+			sent_pictures = sent_pictures,
+			on_open_subagent = function(sub: any)
+				local home = home_session()
+				if home then
+					lanes.open_subagent(home, sub)
+				end
 			end,
-		on_jump_width = Shared.pill_teller("jump", `lane.{slot}`),
-		compact = function(): boolean
-			return prefs.compact_transcript:get()
-		end,
-		on_mention = quote,
-		on_attach = attach_quote,
-		find = if split then nil else find.marks(),
-		-- (A subagent's liveness is its own doc's: no session of its own.)
-		turn_state = if tab.kind == "subagent" then nil else TurnGlue.of(function(): any
-			return view.session:get()
-		end),
-		on_retry = function(message: string)
-			store.retry(chat, message)
-		end,
-		-- (A split's pane: the keys stay with this chat, in the window's composer.)
-		on_jump = if split
-			then function()
-				ui.after(0, function()
-					Shared.focus:add(1)
-				end)
-			end
-			else nil,
-		pictures = pictures,
-		sent_pictures = sent_pictures,
-		on_open_subagent = function(sub: any)
-			local home = home_session()
-			if home then
-				lanes.open_subagent(home, sub)
-			end
-		end,
-		open_link = open_link,
-		chat_of = Shared.chat_of,
-		-- (The chat this lane is beside is already on show: to it, as ever.)
-		open_sender = function(chat: string, title: string)
-			local home = home_session()
-			if chat == home then
-				open_link(`zeron-chat:{chat}`)
-			elseif home then
-				lanes.open(home, { kind = "side_chat", id = chat, title = title })
-			end
-		end,
-		link_menu = LinkMenu(open_link, function(): any
-			return view.session:peek()
-		end),
-		-- (A reply's link to one of its files or its agent's skills: a chip.)
-		link_chip = LinkChips(function(): any
-			return view.session:peek()
-		end),
-		-- (A split's pane, made again at the place taken up: whether
-		-- that was its end.)
-		was_at_end = if split then anchor:peek() == nil else nil,
-	}
+			open_link = open_link,
+			-- (The chat this lane is beside is already on show: to it, as ever.)
+			open_sender = function(chat: string, title: string)
+				local home = home_session()
+				if chat == home then
+					open_link(`zeron-chat:{chat}`)
+				elseif home then
+					lanes.open(home, { kind = "side_chat", id = chat, title = title })
+				end
+			end,
+			on_open_task_board = function(project_id: string, task_id: string?)
+				tasks_store.focus_for_board(project_id, task_id)
+				shell_view.open_workspace("tasks")
+			end,
+			link_menu = LinkMenu(open_link, function(): any
+				return view.session:peek()
+			end),
+			-- (A reply's link to one of its files or its agent's skills: a chip.)
+			link_chip = LinkChips(function(): any
+				return view.session:peek()
+			end),
+			-- (A split's pane, made again at the place taken up: whether
+			-- that was its end.)
+			was_at_end = if split then anchor:peek() == nil else nil,
+		}, {
+			id = function() return chat end, session = function() return view.session:get() end,
+			docked = split == true, read_only = tab.kind == "subagent",
+		})
 	end
 	local transcript = if split
 		then ui.presence(function(): string

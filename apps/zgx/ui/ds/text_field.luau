@@ -26,6 +26,7 @@ export type Props = {
 	count: field.Count?,
 	size: control.Size?,
 	icon: Icon.Name?,
+	icon_hidden: Reactive<boolean>?,
 	clearable: boolean?,
 	password: boolean?,
 	-- Something of the caller's at its end (a Kbd, a unit, a spinner).
@@ -208,6 +209,7 @@ return ui.component(function(props: Props): Node
 		table.insert(
 			children,
 			ui.div {
+				hidden = props.icon_hidden,
 				shrink = 0,
 				y = -0.5,
 				-- (Decoration: the field is named by its label.)

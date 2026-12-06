@@ -12,6 +12,8 @@ export interface Env {
   /** chat2 session rooms (`chat2/{chatId}`) — dumb authenticated log relays
    * replacing SessionRoom's loro-aware s2 rooms (docs/chat2-sync.md). */
   CHAT_ROOMS: DurableObjectNamespace;
+  /** Org-scoped multiplayer project task pools (`proj1/{orgId}/{projectId}`). */
+  PROJECT_ROOMS?: DurableObjectNamespace;
   BLOBS: R2Bucket;
   /** Per-user limits on attachment bytes stored and not yet collected by a
    * Cloud machine (attachment-blobs.ts). Unset ⇒ 1 GiB and 500 files. */

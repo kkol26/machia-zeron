@@ -32,6 +32,7 @@
 local Transcript = require("@ds/transcript")
 local ds = require("@ds")
 local shared = require("@app/screens/chat/shared")
+local toast = require("@ds/toast")
 local prefs = require("@app/screens/settings/prefs")
 local route = require("@app/screens/shell/route")
 
@@ -47,6 +48,7 @@ export type Ask = {
 	question: any?,
 }
 export type Session = {
+	stopped_prompt: string?,
 	id: string,
 	-- "loading" while its transcript comes; "ready"; "missing" (gone, or
 	-- never there); "offline" (nothing to ask).
@@ -118,6 +120,8 @@ M.session = ui.shared("chat.session", nil :: Session?)
 M.messages = ui.shared("chat.messages", {} :: { Message })
 M.draft = ui.shared("chat.draft", { id = "", text = "" } :: Draft)
 M.catalog = ui.shared("chat.catalog", { state = "looking", harnesses = {}, models = {} } :: Catalog)
+-- The SDLC runner uses agents on this device regardless of the chat's target.
+M.local_catalog = ui.shared("chat.local_catalog", nil :: Catalog?)
 
 -- Whether the agent `model` ("<harness>/<id>") runs on has an auto mode of
 -- its own (the catalog's `auto`): the access picker offers Auto, and the
@@ -245,6 +249,30 @@ end
 -- A prompt that wasn't delivered, sent again.
 function M.retry(id: string, message: string)
 	quietly(ui.call("chat.retry", { id = id, message = message }))
+end
+
+function M.dismiss_failed(id: string, message: string): any
+	return ui.call("chat.dismiss_failed", { id = id, message = message })
+end
+
+function M.resume_turn(id: string, message: string): any
+	return ui.call("chat.resume_turn", { id = id, message = message })
+end
+
+function M.can_resume(session: Session?): boolean
+	return session ~= nil and session.stopped_prompt ~= nil and not session.running
+end
+
+function M.resume(session: Session?)
+	if session and session.stopped_prompt and not session.running then
+		M.resume_turn(session.id, session.stopped_prompt):after(function() end, function()
+			toast.show { title = ui.t("ds.transcript.resume_failed"):get(), tone = "danger" }
+		end)
+	end
+end
+
+function M.edit_prompt(id: string, message: string, visible: string, original: string, edited: string): any
+	return ui.call("chat.edit_prompt", { id = id, message = message, visible = visible, original = original, text = edited })
 end
 
 function M.interrupt(id: string)

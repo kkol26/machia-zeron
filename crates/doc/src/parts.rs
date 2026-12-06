@@ -382,6 +382,19 @@ pub enum MessagePart {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to_harness: Option<String>,
     },
+    /// Inline Subtask Proposal card emitted by an orchestrator's `propose_subtasks`
+    /// call. Carries only IDs + optional batch title; live task statuses and
+    /// topologies come from the project's `project-tasks1` document.
+    #[serde(rename_all = "camelCase")]
+    SubtaskProposal {
+        id: String,
+        proposal_id: String,
+        project_id: String,
+        #[serde(default)]
+        task_ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
 }
 
 impl MessagePart {
@@ -395,7 +408,8 @@ impl MessagePart {
             | MessagePart::Input { id, .. }
             | MessagePart::Error { id, .. }
             | MessagePart::Fork { id, .. }
-            | MessagePart::Switch { id, .. } => id,
+            | MessagePart::Switch { id, .. }
+            | MessagePart::SubtaskProposal { id, .. } => id,
         }
     }
 
@@ -442,6 +456,18 @@ impl MessagePart {
                 ..
             } => source_chat_id.len() + source_title.len(),
             MessagePart::Switch { from, to, .. } => from.len() + to.len(),
+            MessagePart::SubtaskProposal {
+                proposal_id,
+                project_id,
+                task_ids,
+                title,
+                ..
+            } => {
+                proposal_id.len()
+                    + project_id.len()
+                    + task_ids.iter().map(String::len).sum::<usize>()
+                    + title.as_ref().map_or(0, String::len)
+            }
         }
     }
 }
@@ -504,6 +530,26 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                 *existing = visual;
             } else {
                 out.push(visual);
+            }
+        }
+        AgentEvent::SubtaskProposal {
+            id,
+            proposal_id,
+            project_id,
+            task_ids,
+            title,
+        } => {
+            let proposal = MessagePart::SubtaskProposal {
+                id: id.clone(),
+                proposal_id: proposal_id.clone(),
+                project_id: project_id.clone(),
+                task_ids: task_ids.clone(),
+                title: title.clone(),
+            };
+            if let Some(existing) = out.iter_mut().find(|p| p.id() == id) {
+                *existing = proposal;
+            } else {
+                out.push(proposal);
             }
         }
         AgentEvent::ReasoningDelta { text } => {
@@ -2130,5 +2176,37 @@ mod tests {
             })
             .collect();
         assert_eq!(chats, [vec!["cl".to_owned()], vec!["ca".to_owned(), "cb".to_owned()], vec!["ca".to_owned()]]);
+    }
+
+    #[test]
+    fn subtask_proposal_event_folds_and_upserts_in_parts() {
+        let mut parts = Vec::new();
+        fold_event_into_parts(
+            &mut parts,
+            &AgentEvent::SubtaskProposal {
+                id: "sp:1".into(),
+                proposal_id: "prop-1".into(),
+                project_id: "proj-1".into(),
+                task_ids: vec!["t1".into(), "t2".into()],
+                title: Some("Saved filters".into()),
+            },
+        );
+        assert_eq!(parts.len(), 1);
+        match &parts[0] {
+            MessagePart::SubtaskProposal {
+                id,
+                proposal_id,
+                project_id,
+                task_ids,
+                title,
+            } => {
+                assert_eq!(id, "sp:1");
+                assert_eq!(proposal_id, "prop-1");
+                assert_eq!(project_id, "proj-1");
+                assert_eq!(task_ids, &["t1", "t2"]);
+                assert_eq!(title.as_deref(), Some("Saved filters"));
+            }
+            other => panic!("unexpected part: {other:?}"),
+        }
     }
 }

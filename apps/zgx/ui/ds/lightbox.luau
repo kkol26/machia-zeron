@@ -43,8 +43,11 @@ local control = require("@self/control")
 local Motion = require("@self/motion")
 local locale = require("@self/locale")
 local toast = require("@self/toast")
+local VisualDraft = require("@self/visual_draft")
 
 local M = {}
+M.visual_target = nil :: VisualDraft.Target?
+local opened_target: VisualDraft.Target? = nil
 
 export type Item = {
 	src: string,
@@ -150,7 +153,7 @@ end
 
 -- Open `items` at `index`; `group` names the thumbnails it opens from
 -- (`Lightbox.Thumb`'s), so it grows from and goes back to them.
-function M.open(items: { Item }, index: number, group: string?)
+function M.open(items: { Item }, index: number, group: string?, visual_target: VisualDraft.Target?)
 	if #items == 0 then
 		return
 	end
@@ -162,12 +165,14 @@ function M.open(items: { Item }, index: number, group: string?)
 	if el and el.mounted then
 		el:focus()
 	end
+	opened_target = visual_target
 	OPEN:set({ items = items, index = index, group = group })
 end
 
 -- Close it (it goes back to its thumbnail).
 function M.close()
 	OPEN:set(nil)
+	opened_target = nil
 end
 
 -- Whether it is open.
@@ -1014,6 +1019,57 @@ local StageView = ui.component(function(st: Stage): Node
 			copy_image(it)
 		end
 	end))
+	local visual_target = opened_target or M.visual_target
+	local selecting = ui.use_state(false)
+	local capturing = ui.use_state(false)
+	local selection_frame: VisualDraft.Frame? = nil
+	local selection_bounds: Rect? = nil
+	local selection_attach: VisualDraft.Attach? = nil
+	local stage_focus = ui.ref()
+	local mounted = true
+	ui.on_cleanup(function()
+		mounted = false
+	end)
+	local function close_selection()
+		selecting:set(false)
+		selection_frame, selection_bounds, selection_attach = nil, nil, nil
+		local el = stage_focus:get()
+		if el then
+			el:focus()
+		end
+		poke()
+	end
+	if visual_target and VisualDraft.can_capture() then
+		table.insert(island_props, VisualDraft.select_button(function()
+			stop_motion()
+			local bounds = rest_rect()
+			if not bounds or capturing:peek() or selecting:peek() then
+				return
+			end
+			local attach = visual_target()
+			local picture = item()
+			local source = if picture then picture.name else nil
+			capturing:set(true)
+			VisualDraft.capture(function(frame)
+				if not mounted or st.leaving:peek() then
+					VisualDraft.discard(frame)
+					return
+				end
+				capturing:set(false)
+				selection_frame, selection_bounds = frame, bounds
+				selection_attach = function(crop, note, _, selection)
+					attach(crop, note, source, selection)
+				end
+				selecting:set(true)
+			end, function()
+				if mounted then
+					capturing:set(false)
+				end
+			end)
+		end, function()
+			return capturing:get() or st.morphing:get() or gone()
+		end))
+	end
 	table.insert(island_props, button("close", "common.close", "escape", function()
 		st.close()
 	end))
@@ -1022,13 +1078,19 @@ local StageView = ui.component(function(st: Stage): Node
 		w_full = true,
 		h_full = true,
 		relative = true,
+		ref = stage_focus,
 		focusable = true,
 		label = function(): string
 			local it = item()
 			return if it then locale.s("ds.lightbox.image_named", { name = it.name }) else locale.s("ds.lightbox.image")
 		end,
 		focus = { border = 0 },
-		on_key = on_key,
+		on_key = function(e)
+			if selecting:peek() or capturing:peek() then
+				return false
+			end
+			return on_key(e)
+		end,
 		on_mount = function(el)
 			el:focus()
 			-- (A picture whose file has gone is never measured: it comes up as
@@ -1476,6 +1538,21 @@ local StageView = ui.component(function(st: Stage): Node
 			end,
 			ui.row(island_props),
 		},
+		ui.show(selecting, function()
+			local frame, attach = selection_frame, selection_attach
+			if not frame or not attach then
+				return ui.div {}
+			end
+			return VisualDraft.Region {
+				frame = frame,
+				bounds = selection_bounds,
+				on_close = close_selection,
+				on_attach = function(picture, note, source, selection)
+					attach(picture, note, source, selection)
+					st.close()
+				end,
+			}
+		end),
 		-- What its actions say (copied, couldn't copy): over the stage while
 		-- it's up, as the window's own stack is under it.
 		toast.Host {

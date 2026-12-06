@@ -96,7 +96,7 @@ async fn stress() {
         store.clone(),
         DocHostConfig {
             device_id: "host".into(),
-            default_harness: HarnessId::Mock,
+            default_harness: Some(HarnessId::Mock),
             edge: Some(EdgeConfig::with_static_token(
                 format!("http://{address}"),
                 "test",

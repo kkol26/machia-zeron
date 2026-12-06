@@ -42,6 +42,7 @@
 
 local Icon = require("@self/icon")
 local Mark = require("@self/mark")
+local ModelMaker = require("@self/model_maker")
 local AgentMark = require("@self/agent_mark")
 local status = require("@self/status")
 local FadeText = require("@self/fade_text")
@@ -71,6 +72,7 @@ export type Session = {
 	-- drawn in its colours (ds.AgentMark) where `agent` is a built-in mark.
 	harness: string?,
 	agent_icon: string?,
+	model: string?,
 	device: string?,
 	branch: string?,
 	subagents: number?,
@@ -155,7 +157,8 @@ function M.mark(cur: () -> Session, strong: () -> boolean): Node
 			end,
 			Mark {
 				name = function(): Mark.Name
-					return (cur().agent or "claude") :: Mark.Name
+					local c = cur()
+					return (ModelMaker(c.harness or c.agent, c.model) or c.agent or "claude") :: Mark.Name
 				end :: any,
 				size = 14,
 				bare = true,
@@ -798,6 +801,7 @@ export type RowProps = {
 	-- Its title in the primary ink at rest (a settings page's rows, read as
 	-- its other rows are), not the sidebar's quieter one.
 	primary: boolean?,
+	trail: Node?,
 }
 
 -- A session row's height as the sidebar's density makes it: compact, or
@@ -883,6 +887,7 @@ function M.Row(props: RowProps): Node
 				M.subagents(function(): number
 					return cur().subagents or 0
 				end),
+				props.trail,
 				M.Corner { cur = cur, hovered = hovered, jump = props.jump, action = props.action }
 			),
 			-- Pulled up under the title: the line's own inset is the row's.

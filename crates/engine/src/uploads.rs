@@ -601,6 +601,48 @@ fn is_windows_device_name(name: &std::ffi::OsStr) -> bool {
         || numbered("LPT")
 }
 
+/// A file explicitly shared from the chat's working directory. Keep the
+/// same path boundary as reply images and the same byte limit as uploads.
+pub fn read_chat_artifact_chunk(
+    path: &str,
+    offset: u64,
+    root: &Path,
+) -> Result<AttachmentChunk, EngineError> {
+    use std::io::{Read, Seek};
+    let requested = Path::new(path);
+    let path = if requested.is_absolute() {
+        requested.to_path_buf()
+    } else {
+        root.join(requested)
+    };
+    let resolved = jail_without_links(path.to_str().unwrap_or_default(), root).ok_or_else(|| {
+        EngineError::Other("Artifact is outside the chat folder or behind a link".into())
+    })?;
+    let metadata = std::fs::metadata(&resolved)?;
+    if !metadata.is_file() || metadata.len() > MAX_BYTES {
+        return Err(EngineError::Other("Artifact is not a file or is too large".into()));
+    }
+    let mut file = std::fs::File::open(&resolved)?;
+    let start = offset.min(metadata.len());
+    let next_offset = (start + READ_CHUNK_BYTES).min(metadata.len());
+    file.seek(std::io::SeekFrom::Start(start))?;
+    let mut bytes = Vec::with_capacity((next_offset - start) as usize);
+    file.take(next_offset - start).read_to_end(&mut bytes)?;
+    Ok(AttachmentChunk {
+        name: resolved
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        mime_type: mime_by_ext(&resolved)
+            .unwrap_or("application/octet-stream")
+            .to_owned(),
+        data: BASE64.encode(bytes),
+        next_offset,
+        done: next_offset == metadata.len(),
+    })
+}
+
 /// One chunk of an image an agent's reply names in Markdown (`![alt](path)`),
 /// read from strictly inside `root`, the chat's working folder as configured
 /// (the RPC layer resolves it and refuses home and anything above it), with
@@ -1806,5 +1848,29 @@ mod generated_image_tests {
                 .store_shown_image("bad-png", "x.png", b"\x89PNG\r\n\x1a\nnot a png")
                 .is_err()
         );
+    }
+}
+
+
+#[cfg(test)]
+mod library_tests {
+    use super::*;
+
+    #[test]
+    fn shared_artifact_reader_returns_bytes_and_rejects_paths_outside_the_chat() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("chat");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(directory.path().join("private.pdf"), b"private").unwrap();
+        let bytes = vec![b'a'; READ_CHUNK_BYTES as usize + 3];
+        std::fs::write(root.join("report.pdf"), &bytes).unwrap();
+
+        let first = read_chat_artifact_chunk("report.pdf", 0, &root).unwrap();
+        assert!(!first.done);
+        assert_eq!(first.next_offset, READ_CHUNK_BYTES);
+        let last = read_chat_artifact_chunk("report.pdf", first.next_offset, &root).unwrap();
+        assert!(last.done);
+        assert_eq!(BASE64.decode(last.data).unwrap(), b"aaa");
+        assert!(read_chat_artifact_chunk("../private.pdf", 0, &root).is_err());
     }
 }

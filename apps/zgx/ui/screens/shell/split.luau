@@ -645,6 +645,13 @@ local function at_path(node: Node, path: { number }, depth: number, change: (n: 
 	return { kind = node.kind, children = kids, shares = node.shares }
 end
 
+M.tree.arrange = arrange
+function M.tree.with_shares(tree: Node, path: { number }, shares: { number }): Node
+	return at_path(tree, path, 1, function(node): Node
+		return { kind = node.kind, children = node.children, shares = shares }
+	end)
+end
+
 -- The row or column at `path` given the shares `change` makes of its own.
 local function set_shares(path: { number }, change: (n: Node) -> { number })
 	local current = M.current:peek()

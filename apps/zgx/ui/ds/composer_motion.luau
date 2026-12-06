@@ -66,6 +66,7 @@ function M.frame(from: Layout.Geometry, to: Layout.Geometry, progress: number): 
 			left = mix(from.controls.leading.left, to.controls.leading.left, control_x_p),
 			bottom = mix(from.controls.leading.bottom, to.controls.leading.bottom, p),
 			height = to.controls.leading.height,
+			width = to.controls.leading.width,
 		},
 		trailing = {
 			right = mix(from.controls.trailing.right, to.controls.trailing.right, control_x_p),
@@ -200,7 +201,8 @@ end
 function M.clip_height(shown: Layout.Geometry, dest: Layout.Geometry): number
 	if not shown.expanded and dest.expanded then
 		local inner_h = shown.height - Layout.BORDER * 2
-		local leading_right = shown.controls.leading.left + shown.controls.leading.height
+		local leading = shown.controls.leading
+		local leading_right = leading.left + (leading.width or leading.height)
 		if shown.text.left >= leading_right - 0.01 then
 			local two_lines = math.min(dest.text.height, shown.line_height * 2)
 			local room = math.min(two_lines, math.max(0, inner_h - shown.text.top))

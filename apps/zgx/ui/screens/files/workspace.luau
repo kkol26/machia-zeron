@@ -107,6 +107,7 @@ export type View = {
 	doc: State<Doc?>,
 	-- Whether its file has unsaved edits (the tab's dot).
 	dirty: State<boolean>,
+	reuse_preview: boolean?,
 	opening: number,
 }
 
@@ -485,12 +486,14 @@ function M.view_file(id: string): (string?, boolean)
 		return nil, false
 	end
 	local slot = view_slots[i]
+	local view = view_cache[id]
+	if view and view.reuse_preview then
+		return slot.active:get(), next(view.w.drafts:get()) ~= nil
+	end
 	return slot.active:get(), slot.dirty:get()
 end
 
--- Shows `path` in tab view `id` as a pick in its tree would (its rules
--- apply: a clean file is replaced; one with unsaved edits stays, the next
--- going elsewhere). Whether that view is there.
+-- Shows `path` in tab view `id` as a pick in its tree would.
 function M.show_in_view(id: string, path: string): boolean
 	local i = view_assigned:peek()[id]
 	if not i then

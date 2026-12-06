@@ -22,7 +22,7 @@ end
 
 -- How wide the panel's column stands now.
 local function panel_width(app: any): number
-	for line in app:tree("#shell"):gmatch("[^\n]+") do
+	for line in app:tree("#shell-files"):gmatch("[^\n]+") do
 		if line:find(" #shell-files", 1, true) then
 			return tonumber(line:match(" %-?%d+,%-?%d+ (%d+)x%d+")) or 0
 		end
@@ -32,7 +32,7 @@ end
 
 -- Where node `#id` stands in the window: x, y, w, h.
 local function box(app: any, id: string): { x: number, y: number, w: number, h: number }?
-	for line in app:tree("#shell"):gmatch("[^\n]+") do
+	for line in app:tree(`#{id}`):gmatch("[^\n]+") do
 		if line:find(` #{id} `, 1, true) or line:sub(-#id - 2) == ` #{id}` then
 			local x, y, w, h = line:match(" (%-?%d+),(%-?%d+) (%d+)x(%d+)")
 			if x then
@@ -50,7 +50,7 @@ end
 
 -- Its panel open with a file viewer's tab in it.
 local function open_files_tab(app: any)
-	app:click('#titlebar >> role:button "Panel"')
+	app:command("shell.toggle_files")
 	expect(app:wait("#panel-open-files", { timeout_ms = 15000 })).to_be(true)
 	-- (Opened all the way: it eases in.)
 	local last = -1
@@ -65,6 +65,275 @@ local function open_files_tab(app: any)
 	expect(app:wait("#panel-strip >> role:tab", { timeout_ms = 15000 })).to_be(true)
 	app:frames(30)
 end
+
+test("the workspace chat header separates the transcript and shows model and workspace actions", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1320, 900)
+	show_chat(app, "Write the docs")
+	expect(app:has("#chat-header-add")).to_be(false)
+	expect(app:has('#chat-header >> .project-icon >> "A"')).to_be(true)
+	expect(app:has("#chat-header >> #chat-provider-provider-openai")).to_be(true)
+	local header, transcript = box(app, "chat-header"), box(app, "chat-session")
+	expect(header ~= nil and transcript ~= nil and transcript.y >= header.y + header.h).to_be(true)
+	local title, switcher = box(app, "page-title"), box(app, "chat-header-switcher")
+	expect(title ~= nil and title.w > 0 and title.w < 120).to_be(true)
+	expect(switcher ~= nil and math.abs(switcher.x - (title.x + title.w)) <= 4).to_be(true)
+
+	app:click("#chat-header-environment")
+	expect(app:wait("#workspace-summary-details", { timeout_ms = 3000 })).to_be(true)
+	expect(app:has("#workspace-summary-branch")).to_be(true)
+	expect(app:has("#workspace-summary-new-side-chat")).to_be(true)
+	expect(app:has('role:button "Actions"')).to_be(true)
+	local summary, chat_body = box(app, "chat-summary-panel"), box(app, "chat-session")
+	expect(summary ~= nil and chat_body ~= nil and chat_body.y == transcript.y).to_be(true)
+	expect(summary.y >= header.y + header.h and summary.y - chat_body.y <= 16).to_be(true)
+	expect(summary.x + summary.w <= chat_body.x + chat_body.w and (chat_body.x + chat_body.w) - (summary.x + summary.w) <= 16).to_be(true)
+	app:key("Escape")
+	expect(app:has("#workspace-summary-details")).to_be(false)
+
+	local installed_apps: { any } = {
+		{ id = "external", name = "File Explorer" },
+		{ id = "fixture-vscode", name = "Visual Studio Code", image = "assets/icons/antigravity-mark.png" },
+	}
+	for i = 1, 9 do
+		table.insert(installed_apps, { id = `fixture-tool-{i}`, name = `Workspace Tool {i}` })
+	end
+	app:set_state("workspace_open_apps", installed_apps)
+	app:set_state("workspace_open_target", "external")
+	expect(app:wait("#chat-header-open-app-fallback", { timeout_ms = 3000 })).to_be(true)
+	app:set_state("workspace_open_target", "fixture-vscode")
+	app:frames(5)
+	expect(app:tree("#chat-header-open-workspace")).to_contain("Open in Visual Studio Code")
+	expect(app:has("#chat-header-open-app-icon")).to_be(true)
+	app:click("#chat-header-open-workspace-menu")
+	expect(app:wait('role:option "Visual Studio Code"', { timeout_ms = 3000 })).to_be(true)
+	expect(app:has('role:option "Copy workspace path"')).to_be(true)
+	app:key("Escape")
+
+	installed_apps[1].image = "missing-file-explorer-icon.png"
+	app:set_state("workspace_open_apps", installed_apps)
+	app:set_state("workspace_open_target", "external")
+	expect(app:wait("#chat-header-open-app-fallback", { timeout_ms = 3000 })).to_be(true)
+
+	app:click("#chat-header-project-switcher")
+	expect(app:wait('role:option "Borealis"', { timeout_ms = 3000 })).to_be(true)
+	app:click('role:option "Borealis"')
+	expect(app:wait('#page-title >> "Ship the release"', { timeout_ms = 3000 })).to_be(true)
+	expect(app:has('#chat-header >> .project-icon >> "B"')).to_be(true)
+	expect(app:state("shell_workspace_project")).to_be("borealis")
+	app:click("#chat-header-switcher")
+	expect(app:has('role:option "Answer the review"')).to_be(true)
+	expect(app:has('role:option "Write the docs"')).to_be(false)
+	app:key("Escape")
+	app:command("empty_projects")
+	app:click("#chat-header-project-switcher")
+	app:click('role:option "Ember"')
+	expect(app:state("shell_workspace_project")).to_be("ember")
+	expect(app:state("shell_project")).to_be("ember")
+	expect(app:has("#page-title")).to_be(false)
+	expect(app:error()).to_be_nil()
+end)
+
+test("compact workspace keeps the chat title and moves actions into More", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1320, 800)
+	show_chat(app, "Fix the build")
+	app:command("shell.toggle_files")
+	app:resize(820, 800)
+	app:frames(60)
+
+	local header, title = box(app, "chat-header"), box(app, "page-title")
+	expect(header ~= nil and title ~= nil and title.w > 0).to_be(true)
+	expect(app:has('#page-title >> "Fix the build"')).to_be(true)
+	app:command("long_titles")
+	app:frames(20)
+	local long_title, switcher = box(app, "page-title"), box(app, "chat-header-switcher")
+	expect(long_title ~= nil and long_title.w > title.w and long_title.h > 0).to_be(true)
+	expect(switcher ~= nil and math.abs(switcher.x - (long_title.x + long_title.w)) <= 4).to_be(true)
+	for _, id in { "options", "environment", "split", "layout", "hide-splits" } do
+		local button = box(app, "chat-header-" .. id)
+		expect(button ~= nil and button.x + button.w <= header.x + header.w).to_be(true)
+	end
+	expect(box(app, "chat-header-open-workspace").w).to_be(0)
+	app:set_state("workspace_open_apps", { { id = "external", name = "File Explorer" } })
+	app:click("#chat-header-options")
+	expect(app:has('role:option "Open in File Explorer"')).to_be(true)
+	expect(app:has('role:option "Copy workspace path"')).to_be(true)
+	expect(app:has('role:option "Copy conversation link"')).to_be(true)
+	app:click('role:option "Toggle terminal"')
+	expect(app:wait('#panel-strip >> role:tab "Terminal 1"', { timeout_ms = 3000 })).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+test("compact workspace switches to tool tabs with the same composer and restores the split", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1320, 800)
+	show_chat(app, "Fix the build")
+	app:command("shell.toggle_terminal")
+	app:resize(820, 800)
+	app:frames(60)
+	app:type('#chat-composer >> role:textbox "Message"', "Keep this draft")
+	expect(app:has("#floating-chat-title")).to_be(false)
+
+	app:resize(760, 800)
+	app:frames(60)
+	expect(app:has('#floating-chat-title >> "Fix the build"')).to_be(true)
+	expect(app:has('#panel-strip >> role:tab "Terminal 1"')).to_be(true)
+	expect(app:tree("#chat-composer")).to_contain("Keep this draft")
+	local tools, composer = box(app, "shell-files"), box(app, "chat-composer")
+	expect(tools ~= nil and composer ~= nil and composer.x > tools.x
+		and tools.x + tools.w - (composer.x + composer.w) <= 20).to_be(true)
+	expect(app:tree('role:slider "Resize files"')).to_contain("hidden")
+
+	app:resize(820, 800)
+	app:frames(60)
+	expect(app:has("#floating-chat-title")).to_be(false)
+	expect(app:has('role:slider "Resize files"')).to_be(true)
+	expect(app:tree("#chat-composer")).to_contain("Keep this draft")
+	expect(app:state("shell_panel_expanded")["a1"]).to_be_nil()
+
+	app:resize(760, 800)
+	app:frames(60)
+	app:click('role:button "Show conversation"')
+	app:frames(60)
+	expect(app:has('#page-title >> "Fix the build"')).to_be(true)
+	expect(app:has("#floating-chat-title")).to_be(false)
+	expect(app:tree("#chat-composer")).to_contain("Keep this draft")
+	expect(app:error()).to_be_nil()
+end)
+
+test("workspace chat tab restores the transcript and keeps the draggable composer draft", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1320, 800)
+	show_chat(app, "Fix the build")
+	app:command("shell.toggle_files")
+	expect(app:wait("#panel-open-browser", { timeout_ms = 3000 })).to_be(true)
+	app:click("#panel-open-browser")
+	app:resize(760, 800)
+	app:frames(60)
+
+	local chat_tab = '#panel-strip >> role:tab "Fix the build"'
+	local tool_tab = '#panel-strip >> role:tab "Browser"'
+	expect(app:has(chat_tab)).to_be(true)
+	expect(app:has(tool_tab)).to_be(true)
+	app:type('#chat-composer >> role:textbox "Message"', "Keep this draft")
+	local before = box(app, "chat-composer")
+	app:drag("#floating-chat-drag", "#workspace-chat-tab")
+	app:frames(20)
+	local dragged = box(app, "chat-composer")
+	expect(dragged.x < before.x and dragged.y < before.y).to_be(true)
+	local panel_strip = box(app, "panel-strip")
+	expect(dragged.x >= panel_strip.x and dragged.y >= panel_strip.y + panel_strip.h).to_be(true)
+	expect(app:tree("#chat-composer")).to_contain("Keep this draft")
+
+	app:click("#floating-chat-restore")
+	app:frames(20)
+	expect(app:has("#floating-chat-title")).to_be(false)
+	expect(app:tree("#panel-browser-tab1")).to_contain("hidden")
+	local transcript = box(app, "chat-session")
+	local tabs = box(app, "panel-strip")
+	expect(transcript ~= nil and transcript.y >= tabs.y + tabs.h).to_be(true)
+	expect(panel_open(app, "a1")).to_be(true)
+	expect(app:tree("#chat-composer")).to_contain("Keep this draft")
+
+	app:click(tool_tab)
+	app:frames(20)
+	expect(app:has("#floating-chat-title")).to_be(true)
+	expect(box(app, "panel-browser-tab1").h > 0).to_be(true)
+	expect(box(app, "chat-composer").y).to_be(dragged.y)
+	app:click(chat_tab)
+	expect(app:has("#floating-chat-title")).to_be(false)
+	app:key("ArrowRight")
+	expect(app:has("#floating-chat-title")).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+test("dragging the workspace divider past the split limit opens tool tabs", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1320, 800)
+	show_chat(app, "Fix the build")
+	app:command("shell.toggle_files")
+	app:frames(60)
+
+	app:drag('role:slider "Resize files"', "#chat-header-project-switcher")
+	app:frames(60)
+	expect(app:state("shell_panel_expanded")["a1"]).to_be(true)
+	expect(app:has('#floating-chat-title >> "Fix the build"')).to_be(true)
+	app:click("#panel-expand")
+	app:frames(60)
+	expect(app:has("#floating-chat-title")).to_be(false)
+	expect(app:tree('role:slider "Resize files"'):find("hidden", 1, true)).to_be_nil()
+	expect(app:error()).to_be_nil()
+end)
+
+test("workspace pane controls open tools and keep one Files viewer", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1320, 900)
+	show_chat(app, "Write the docs")
+	local split_button, frame, inset = box(app, "chat-header-split"), box(app, "chat-header-split-icon-frame"), box(app, "chat-header-split-icon-inset")
+	expect(split_button ~= nil and frame ~= nil and inset ~= nil
+		and frame.x >= split_button.x and frame.x + frame.w <= split_button.x + split_button.w
+		and frame.y >= split_button.y and frame.y + frame.h <= split_button.y + split_button.h
+		and inset.x >= frame.x and inset.x + inset.w <= frame.x + frame.w
+		and inset.y >= frame.y and inset.y + inset.h <= frame.y + frame.h).to_be(true)
+	app:click("#chat-header-layout")
+	expect(app:wait("#chat-header-move-bottom", { timeout_ms = 3000 })).to_be(true)
+	expect(app:has("#chat-header-fill")).to_be(false)
+	app:key("Escape")
+	app:click("#chat-header-split-direction")
+	expect(app:wait("#chat-header-split-bottom", { timeout_ms = 3000 })).to_be(true)
+	local menu, left, right = box(app, "chat-header-split-direction-choices"), box(app, "chat-header-split-left"), box(app, "chat-header-split-bottom")
+	expect(menu ~= nil and left ~= nil and right ~= nil
+		and left.x > menu.x
+		and math.abs((left.x - menu.x) - (menu.x + menu.w - right.x - right.w)) <= 1).to_be(true)
+	app:click("#chat-header-split-bottom")
+	expect(app:wait("#workspace-horizontal-divider", { timeout_ms = 3000 })).to_be(true)
+	expect(app:wait("#workspace-tools-add", { timeout_ms = 3000 })).to_be(true)
+	app:frames(20)
+	local chat, tools = box(app, "shell-page"), box(app, "shell-files")
+	expect(chat ~= nil and tools ~= nil and tools.y >= chat.y + chat.h).to_be(true)
+	expect(tools ~= nil and tools.w > 500).to_be(true)
+	app:click("#workspace-tools-add")
+	app:click('role:option "Files"')
+	expect(app:wait("#panel-strip >> role:tab", { timeout_ms = 3000 })).to_be(true)
+	app:frames(10)
+	local add, switch, layout_button = box(app, "workspace-tools-add"), box(app, "workspace-tools-switcher"), box(app, "workspace-tools-layout")
+	local strip = box(app, "panel-strip")
+	expect(add ~= nil and switch ~= nil and layout_button ~= nil and strip ~= nil
+		and add.x < strip.x + strip.w / 2
+		and switch.x == add.x + add.w and layout_button.x > switch.x + switch.w).to_be(true)
+	app:click("#workspace-tools-add")
+	app:click('role:option "Files"')
+	local tabs = (app:state("panel_sessions") :: any)["chat:a2"].tabs
+	expect(#tabs).to_be(1)
+	app:click("#workspace-tools-split")
+	expect(app:wait("#workspace-pane-tools-1", { timeout_ms = 3000 })).to_be(true)
+	app:click("#tools-1-add")
+	app:click('role:option "Browser"')
+	expect(app:wait("#workspace-pane-tools-1 >> #panel-browser-tab2", { timeout_ms = 3000 })).to_be(true)
+	show_chat(app, "Fix the build")
+	app:click("#chat-header-switcher")
+	app:type('role:textbox "Search project chats and tools…"', "Browser")
+	app:frames(10)
+	app:key("Enter")
+	expect(app:wait("#panel-browser-tab2", { timeout_ms = 3000 })).to_be(true)
+	app:click("#workspace-tools-layout")
+	app:click("#workspace-tools-move-left")
+	app:frames(20)
+	chat, tools = box(app, "shell-page"), box(app, "shell-files")
+	expect(chat ~= nil and tools ~= nil and tools.x + tools.w <= chat.x).to_be(true)
+	app:click("#workspace-tools-layout")
+	app:click("#workspace-tools-fill")
+	app:frames(30)
+	local filled = box(app, "shell-files")
+	expect(filled ~= nil and tools ~= nil and filled.w > tools.w).to_be(true)
+	app:click("#workspace-tools-layout")
+	app:click("#workspace-tools-restore")
+	app:frames(30)
+	local restored = box(app, "shell-files")
+	expect(restored ~= nil and tools ~= nil and restored.x == tools.x and restored.w == tools.w).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
 
 test("closing a chat's last tab closes its panel, easing shut; other chats keep theirs; reopened, its empty page, a little over the middle", function()
 	local app = mount("shell_fixture.luau")
@@ -104,7 +373,7 @@ test("closing a chat's last tab closes its panel, easing shut; other chats keep 
 	end)).to_be(true)
 	-- Back, and opened again: its empty page.
 	show_chat(app, "Fix the build")
-	app:click('#titlebar >> role:button "Panel"')
+	app:command("shell.toggle_files")
 	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
 	expect(app:has("#panel-strip >> role:tab")).to_be(false)
 	-- Its block a little over the page's middle (the composer's lift: as
@@ -165,13 +434,13 @@ test("a closed panel leaves nothing to Tab to: its tabs and choices come back as
 		return panel_width(app) == 0
 	end)).to_be(true)
 	expect(tab_reaches_panel(app, 60)).to_be(false)
-	app:click('#titlebar >> role:button "Panel"')
+	app:command("shell.toggle_files")
 	expect(app:wait("#panel-open-files", { timeout_ms = 15000 })).to_be(true)
 	expect(app:has("#panel-strip")).to_be(true)
 	app:frames(60)
 	expect(tab_reaches_panel(app, 80)).to_be(true)
 	-- Closed again, once it has eased shut: out of reach again.
-	app:click('#titlebar >> role:button "Panel"')
+	app:command("shell.toggle_files")
 	expect(eventually(app, function(): boolean
 		app:frames(5)
 		return panel_width(app) == 0
@@ -181,7 +450,7 @@ end)
 
 -- Whether the window holds the panel's home at all, shown or hidden.
 local function home_made(app: any): boolean
-	return app:tree("#shell", { all = true }):find("#panel-home-block", 1, true) ~= nil
+	return app:tree("#shell-files", { all = true }):find("#panel-home-block", 1, true) ~= nil
 end
 
 test("a shut panel makes no home for the chats switched to; opened, its home is there at once", function()
@@ -199,12 +468,12 @@ test("a shut panel makes no home for the chats switched to; opened, its home is 
 	show_chat(app, "Write the docs")
 	expect(home_made(app)).to_be(false)
 	-- Opened: its home, in the frame the panel opens in.
-	app:click('#titlebar >> role:button "Panel"')
+	app:command("shell.toggle_files")
 	app:frames(1)
 	expect(home_made(app)).to_be(true)
 	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
 	-- Shut again, once it has eased shut: let go of.
-	app:click('#titlebar >> role:button "Panel"')
+	app:command("shell.toggle_files")
 	expect(eventually(app, function(): boolean
 		app:frames(5)
 		return panel_width(app) == 0 and not home_made(app)
@@ -235,7 +504,7 @@ test("closing a chat's last tab, the panel shuts on what it showed: no frame of 
 	end
 	expect(seen > 3).to_be(true)
 	-- Opened again: its home, at once.
-	app:click('#titlebar >> role:button "Panel"')
+	app:command("shell.toggle_files")
 	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
 	expect(app:has("#panel-strip >> role:tab")).to_be(false)
 end)
@@ -325,9 +594,8 @@ test("switching the panel's tabs, Files or not, and its tree in or out, never mo
 			end
 		end
 		held("a Browser tab", function()
-			app:click('#panel-strip >> role:button "New Tab"')
-			app:frames(2)
-			app:click("#panel-open-browser")
+			app:click("#workspace-tools-add")
+			app:click('role:option "Browser"')
 		end)
 		held("back to Files", function()
 			app:click('#panel-strip >> role:tab "Files"')
@@ -340,4 +608,84 @@ test("switching the panel's tabs, Files or not, and its tree in or out, never mo
 		end)
 		expect(app:error()).to_be_nil()
 	end
+end)
+
+test("split workspace panes share Home.Page without device or project and promote when main closes", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1320, 900)
+	app:frames(30)
+	show_chat(app, "Write the docs")
+	app:click("#chat-header-split")
+	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	app:frames(20)
+	expect(app:has("#panel-home-device")).to_be(false)
+	expect(app:has("#panel-home-project")).to_be(false)
+
+	app:click("#workspace-tools-split")
+	expect(app:wait("#workspace-pane-tools-1 >> #panel-empty", { timeout_ms = 3000 })).to_be(true)
+	app:frames(10)
+	expect(app:count("#panel-empty")).to_be(2)
+	expect(app:has("#workspace-pane-tools-1 >> #panel-home-device")).to_be(false)
+	expect(app:has("#workspace-pane-tools-1 >> #panel-home-project")).to_be(false)
+
+	app:click("#workspace-pane-tools-1 >> #panel-open-browser")
+	expect(app:wait("#workspace-pane-tools-1 >> #panel-browser-tab1", { timeout_ms = 3000 })).to_be(true)
+
+	app:click("#workspace-tools-more")
+	app:frames(20)
+	app:click('role:option "Close tools pane"')
+	app:frames(10)
+	expect(app:has("#workspace-pane-tools-1")).to_be(false)
+	expect(app:wait("#panel-browser-tab1", { timeout_ms = 3000 })).to_be(true)
+	expect(panel_open(app, "a2")).to_be(true)
+
+	app:click("#workspace-tools-close")
+	expect(eventually(app, function(): boolean
+		app:frames(5)
+		return not panel_open(app, "a2") and panel_width(app) == 0
+	end)).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+test("the chat column shifts left for the workspace summary popup when space exists on the left", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1500, 900)
+	app:frames(30)
+	show_chat(app, "Write the docs")
+	local before = box(app, "chat-composer")
+	expect(before ~= nil).to_be(true)
+
+	app:click("#chat-header-environment")
+	expect(app:wait("#workspace-summary-details", { timeout_ms = 3000 })).to_be(true)
+	expect(eventually(app, function(): boolean
+		app:frames(5)
+		local after = box(app, "chat-composer")
+		local summary = box(app, "chat-summary-panel")
+		return after ~= nil and summary ~= nil and after.x < (before :: any).x and after.x + after.w < summary.x
+	end)).to_be(true)
+
+	local after = box(app, "chat-composer") :: { x: number, y: number, w: number, h: number }
+	local summary = box(app, "chat-summary-panel") :: { x: number, y: number, w: number, h: number }
+	expect(after.w).to_be((before :: any).w)
+	expect(after.x + after.w < summary.x).to_be(true)
+
+	app:key("Escape")
+	expect(app:has("#workspace-summary-details")).to_be(false)
+	expect(eventually(app, function(): boolean
+		app:frames(5)
+		local restored = box(app, "chat-composer")
+		return restored ~= nil and restored.x == (before :: any).x
+	end)).to_be(true)
+
+	app:resize(980, 900)
+	app:frames(30)
+	local narrow_before = box(app, "chat-composer")
+	expect(narrow_before ~= nil).to_be(true)
+
+	app:click("#chat-header-environment")
+	expect(app:wait("#workspace-summary-details", { timeout_ms = 3000 })).to_be(true)
+	app:frames(30)
+	local narrow_after = box(app, "chat-composer")
+	expect(narrow_after ~= nil and narrow_after.x == (narrow_before :: any).x).to_be(true)
+	expect(app:error()).to_be_nil()
 end)

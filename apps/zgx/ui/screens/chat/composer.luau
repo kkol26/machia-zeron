@@ -138,7 +138,10 @@ end
 -- across a reload.
 local TRAY = ui.state("chat_tray", nil :: ("todos" | "tasks" | "queue")?)
 
-local function Composer(): Node
+local function Composer(floating: (() -> boolean)?, restore_chat: (() -> ())?): Node
+	local function floats(): boolean
+		return floating ~= nil and floating()
+	end
 	-- The session shown, or nil on a new chat.
 	local session_id = ui.computed(function(): string?
 		local now = route.current:get()
@@ -1076,7 +1079,7 @@ local function Composer(): Node
 						list:push {
 							id = mid,
 							role = "user",
-							text = words,
+							text = Carried.with_visual_comments(words, pack),
 							attachments = Carried.shown(pack),
 							-- On its way from this moment: the line under it
 							-- says so at once.
@@ -1346,7 +1349,7 @@ local function Composer(): Node
 			value = shared.text,
 			atoms = shared.atoms,
 			placeholder = ui.t("chat.composer.placeholder"),
-			expanded = shown_new,
+			expanded = true,
 			snap = snap,
 			menus_below = shown_new,
 			running = running,
@@ -1382,10 +1385,14 @@ local function Composer(): Node
 			-- shown with its mark and reasoning, never sent as a pick.
 			default_model = function(): string?
 				local s = open()
-				if not s or s.model ~= nil or s.harness == nil then
+				if not s or s.model ~= nil then
 					return nil
 				end
-				local m = default_of(store.catalog:get().models, s.harness)
+				local models = store.catalog:get().models
+				local m = if s.harness ~= nil then default_of(models, s.harness) else nil
+				if m == nil and s.agent == nil then
+					m = default_of(models, nil)
+				end
 				return m and m.value
 			end,
 			models = function(): { ds.Model }
@@ -1438,31 +1445,19 @@ local function Composer(): Node
 			cargo = shared.cargo,
 			on_remove_cargo = shared.remove_cargo,
 			cargo_chip = Carried.chip_spec,
-			on_attach = function()
-				ui.open_files({ title = ui.t("chat.composer.attach_files"):get(), multiple = true }):after(function(files: any)
-					if files and #files > 0 then
-						shared.attach_files(files)
-					end
-				end, function() end)
-			end,
+			visual_target = shared.visual_target,
+			visual_owner = shared.owner,
+			on_attach = function() shared.choose_attachments() end,
 			-- (A drop on the pill: the chat's overlay goes with it.)
 			on_files = function(files: { any })
 				shared.dropping:set({})
 				shared.drop_files(files)
 			end,
-			-- A picture pasted (a screenshot): written out by the host, then
-			-- carried as an image, as one dropped is, named as Zeron names
-			-- it (attachments.rs `stage_clipboard_image`).
-			on_paste_image = function(): boolean
-				store.paste_image():after(function(path: string?)
-					if type(path) == "string" and path ~= "" then
-						shared.attach_pasted_image(path)
-					end
-				end, function() end)
-				return true
-			end,
+			on_paste_image = shared.paste_attachment,
 			drop_overlay = false,
 			on_send = send,
+			can_resume = function() return store.can_resume(open()) end,
+			on_resume = function() store.resume(open()) end,
 			on_stop = function()
 				local id = session_id:peek()
 				if id then
@@ -1624,6 +1619,17 @@ local function Composer(): Node
 	end
 
 	local page = ui.ref()
+	local floating_card = ui.ref()
+	local drag_offset = ui.state("chat_composer_drag_offset", { x = 0, y = 0 })
+	local drag_start: { x: number, y: number, offset_x: number, offset_y: number }? = nil
+	ui.effect(function()
+		if not floats() then drag_start = nil end
+	end)
+	local function floating_position(x: number, y: number): (number, number)
+		local across = math.max(0, (page.width or 0) - (floating_card.width or 0) - 24)
+		local up = math.max(0, (page.height or 0) - (floating_card.height or 0) - FOOT - Dock.head() - 8)
+		return math.clamp(x, -across, 0), math.clamp(y, -up, 0)
+	end
 	-- The page's height as last laid out, kept (a reload keeps state): a
 	-- composer made again reads it until its own page is measured, so its
 	-- spring starts where it rests instead of rising into place again.
@@ -1784,6 +1790,9 @@ local function Composer(): Node
 	-- Over the whole pane, the pointer passing through it to the page
 	-- (its wheel too) but for the composer itself. (Under settings the shell
 	-- hides the chat frame, its state kept: nothing here is made again.)
+	local summary_shift = motion.tween(ui.computed(function(): number
+		return if floats() or new_chat() then 0 else shared.summary_shift:get()
+	end), motion.sidebar)
 	return ui.overlay {
 		ref = page,
 		-- Not seen over a plugin's page (the chat's is kept unseen under it),
@@ -1818,12 +1827,13 @@ local function Composer(): Node
 			bottom = function(): any
 				return if new_chat() then nil else FOOT
 			end,
-			px = require("@app/screens/chat/dock").SIDES,
-			justify = "center",
+			px = function() return if floats() then ui.raw(12, "floating composer inset") else Dock.SIDES end,
+			justify = function() return if floats() then "end" else "center" end,
 			-- Mid-page on a new chat, docked on a session: sliding there as it
 			-- sends from a new chat (with its prompt), there at once otherwise
 			-- (another chat, a new chat: `place`).
 			id = "chat-composer-dock",
+			x = summary_shift,
 			y = function(): number
 				if not new_chat() then
 					return place:get()
@@ -1838,6 +1848,19 @@ local function Composer(): Node
 			end,
 			ui.div {
 				id = "chat-composer",
+				ref = floating_card,
+				x = function()
+					if not floats() then return 0 end
+					local offset = drag_offset:get()
+					local x = floating_position(offset.x, offset.y)
+					return x
+				end,
+				y = function()
+					if not floats() then return 0 end
+					local offset = drag_offset:get()
+					local _, y = floating_position(offset.x, offset.y)
+					return y
+				end,
 				hook = "chat.composer",
 				-- (Over the page, not in it: the session it sends to, as the
 				-- session page provides it; none on a new chat.)
@@ -1846,7 +1869,7 @@ local function Composer(): Node
 				pointer_events = "auto",
 				max_w = ui.spring(
 					ui.computed(function(): number
-						return prefs.conversation_width:get()
+						return if floats() then 560 else prefs.conversation_width:get()
 					end),
 					DOCK
 				),
@@ -1860,6 +1883,42 @@ local function Composer(): Node
 				on_drag_leave = composer_zone.on_drag_leave,
 				on_hover = composer_zone.on_hover,
 				on_drop = composer_zone.on_drop,
+				ui.show(floats, ui.row {
+					id = "floating-chat-title", items = "center", gap = "$space.2",
+					px = "$space.1", mb = "$space.1",
+					self = "start", max_w = "100%", min_w = 0, rounded = "$radius.md",
+					bg = "$popover.bg", border = 1, border_color = "$border.subtle",
+					ui.row {
+						id = "floating-chat-drag", cursor = "grab", items = "center", gap = "$space.2", min_w = 0,
+						px = "$space.2", h = 26,
+						on_press = function(e)
+							local offset = drag_offset:peek()
+							local x, y = floating_position(offset.x, offset.y)
+							drag_start = { x = e.x, y = e.y, offset_x = x, offset_y = y }
+						end,
+						on_pointer_move = function(e)
+							local start = drag_start
+							if not start then return end
+							local x, y = floating_position(start.offset_x + e.x - start.x, start.offset_y + e.y - start.y)
+							drag_offset:set({ x = x, y = y })
+						end,
+						on_release = function() drag_start = nil end,
+						ds.Icon { name = "grip-horizontal", size = 14 },
+						ui.text {
+							function()
+								local session = route.session:get()
+								return if session then session.title or "" else ""
+							end,
+							min_w = 0, shrink = 1, truncate = true, text_size = "$font.size.sm", weight = "$font.weight.semibold",
+						},
+					},
+					if restore_chat then ds.IconButton {
+						id = "floating-chat-restore", label = "Restore chat tab", tooltip_side = "top",
+						w = 24, h = 24, size = "sm", tone = "quiet", shrink = 0,
+						on_click = restore_chat,
+						ds.Icon { name = "expand-arrows", size = 14 },
+					} else nil,
+				}),
 				-- (A new chat with nowhere to work: its page asks for a project in
 				-- its place, as Zeron's first launch does. Hidden here, inside
 				-- the pill's own box: a `hidden` on the row above, which spans

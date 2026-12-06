@@ -1270,6 +1270,17 @@ pub enum AgentEvent {
         path: String,
         title: String,
     },
+    /// Inline Subtask Proposal card emitted when an orchestrator calls `propose_subtasks`.
+    #[serde(rename_all = "camelCase")]
+    SubtaskProposal {
+        id: String,
+        proposal_id: String,
+        project_id: String,
+        #[serde(default)]
+        task_ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
     ReasoningDelta {
         text: String,
     },

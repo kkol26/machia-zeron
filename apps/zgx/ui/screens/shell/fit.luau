@@ -59,6 +59,10 @@ export type Fit = policy.Fit
 -- file inside the panel, whatever the panel's width.
 M.TREE = 0
 
+-- Keep the conversation and its composer usable beside a horizontal tools pane.
+-- This includes the insets around the two cards.
+M.CHAT_SPLIT_MIN = 374
+
 -- When each column was last opened (asked for): an order, newest highest.
 -- (Kept across launches, so what gave way for room before a relaunch is
 -- what gives way after it.)
@@ -128,6 +132,12 @@ M.page_floor = ui.computed(function(): number
 	registered:get()
 	return if page_floor_of then page_floor_of() else M.CHAT_PANEL_MIN
 end)
+M.tool_tabs = ui.computed(function(): boolean
+	local edge = view.panel_edge:get()
+	local width = M.viewport:get()
+	return route.chat:get().name == "session" and view.files:get() and not view.chat_filled:get()
+		and (edge == "left" or edge == "right") and width > 0 and width < M.CHAT_SPLIT_MIN + M.RIGHT_PANE_MIN
+end)
 -- The window's width where the sidebar was asked for though a split's panes
 -- then narrow: a toggle always shows it. It gives way again only under this
 -- width; room for it all forgets it.
@@ -150,6 +160,9 @@ M.current = ui.computed(function(): Fit
 	local open_tree = on_session and view.files:get()
 	if vw <= 0 then
 		return { sidebar = open_sidebar, right = open_panel, files = false, sidebar_limit = width }
+	end
+	if M.tool_tabs:get() then
+		return { sidebar = false, right = true, files = false, sidebar_limit = 0 }
 	end
 	local floor = M.page_floor:get()
 	local panel_at = if id then M.panel_at:get()[id] or 0 else 0

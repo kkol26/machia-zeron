@@ -180,9 +180,7 @@ end
 function M.finished(step: state.Step)
 	local scope = state.PAGES[step]
 	if scope == "device" then
-		local done = table.clone(state.device_done:peek())
-		done[step] = true
-		state.device_done:set(done)
+		state.device_done:set_key(step, true)
 	elseif scope == "account" and state.path:peek() == "signed_in" then
 		api.onboarded({ step }):after(function() end, function() end)
 	end

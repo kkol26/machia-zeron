@@ -197,7 +197,7 @@ function M.registry_page(nav: Nav): Node
 								ui.show(function()
 									local l = listed:get()
 									return l[1] ~= nil and l[1].id ~= r:get().id
-								end, ds.Settings.Rule()),
+								end, ds.Settings.Rule),
 								row(r),
 							}
 						end, { key = by_id }),

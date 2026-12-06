@@ -41,6 +41,7 @@ export type Props = {
 	read island: (() -> boolean)?,
 	-- At the bar's right end, centred on its line: the page's controls.
 	read actions: Node?,
+	-- The current workspace, chat or page, beside navigation.
 	-- Whether they stand over artwork (a new chat's wallpaper): then, while
 	-- they hold anything, an island of glass gathers behind them, as behind
 	-- the controls at its left, so they read on any picture.
@@ -52,6 +53,8 @@ export type Props = {
 	-- Where the actions' width is kept (a named state of the caller's, so it
 	-- outlives a reload of the scripts); its own otherwise.
 	read actions_width: State<number>?,
+	read on_logo: (() -> ())?,
+	read on_search: (() -> ())?,
 }
 
 -- Zeron's metrics. The bar: 38 tall, its row padded 4 at the top, so its
@@ -163,12 +166,22 @@ end
 -- row's end: ROW_PAD past its last control; alone at the window's left
 -- (off macOS, the window's buttons at the right), its island holds it
 -- evenly, as far past its end as before its start.
+local active_logo = ui.state("ds_titlebar_has_logo", false)
+local active_search = ui.state("ds_titlebar_has_search", false)
+
 local function controls_tail(start: number): number
 	return if not on_macos() and start == ROW_PAD then ROW_PAD - island.metrics().inset else ROW_PAD
 end
-local function controls_w(start: number): number
+local function controls_w(start: number, has_logo: boolean?, has_search: boolean?): number
 	local m = island.metrics()
-	return m.control + m.group + m.control + m.gap + m.control + controls_tail(start)
+	local w = m.control + m.group + m.control + m.gap + m.control + controls_tail(start)
+	if has_logo then
+		w += m.control + m.group
+	end
+	if has_search then
+		w += m.group + m.control
+	end
+	return w
 end
 
 -- Whether the window is in full screen, untracked (a value to start from).
@@ -315,13 +328,15 @@ end
 -- beside the sidebar toggle's 13; 21 across it is 12, in the glyphs'
 -- stroke (ds/sidebar_icon's), so the three weigh alike.
 local ARROW = 21
-local function control(label: Label, glyph: Node, enabled: (() -> boolean)?, on_click: (() -> ())?): Node
+local function control(label: Label, glyph: Node, enabled: (() -> boolean)?, on_click: (() -> ())?, id: string?, tooltip: any?): Node
 	local function able(): boolean
 		return enabled == nil or enabled()
 	end
 	local size = island.metrics().control
 	return IconButton {
+		id = id,
 		label = label,
+		tooltip = tooltip,
 		w = size,
 		h = size,
 		-- (Its glyph held under the pointer, the wash alone coming: Zeron's.)
@@ -342,13 +357,21 @@ end
 local TitleBar = ui.component(function(props: Props): Node
 	local m = island.metrics()
 	local CONTROL, GROUP_GAP, CONTROL_GAP = m.control, m.group, m.gap
+	local has_logo = props.on_logo ~= nil
+	local has_search = props.on_search ~= nil
+	if active_logo:peek() ~= has_logo then
+		active_logo:set(has_logo)
+	end
+	if active_search:peek() ~= has_search then
+		active_search:set(has_search)
+	end
 	-- The island: from the window's inset to the control row's end; as tall
 	-- as an island (a control and its padding), a padding's worth less as it
 	-- comes (Zeron's 28 to 32). Its end follows the row (full screen).
 	local ISLAND_LEFT = m.inset
 	local function island_w(full: boolean, tracked: boolean?): number
 		local start = toggle_in(full, tracked)
-		return start + controls_w(start) - ISLAND_LEFT
+		return start + controls_w(start, has_logo, has_search) - ISLAND_LEFT
 	end
 	local ISLAND_TO = island.thickness()
 	local ISLAND_FROM = ISLAND_TO - m.pad
@@ -446,6 +469,16 @@ local TitleBar = ui.component(function(props: Props): Node
 			-- (Between its controls, the bar is still the window's to move:
 			-- they keep their presses, the gaps between them move it.)
 			window_drag = true,
+			if props.on_logo
+				then control(
+					locale.t("ds.title_bar.home"),
+					Icon { name = "machia-logo", size = 16, color = "$zeron.bar.ink" },
+					nil,
+					props.on_logo,
+					"titlebar-logo"
+				)
+				else nil,
+			if props.on_logo then ui.div { w = GROUP_GAP, shrink = 0 } else nil,
 			control(
 				locale.t("ds.title_bar.toggle_sidebar"),
 				SidebarIcon {
@@ -468,6 +501,17 @@ local TitleBar = ui.component(function(props: Props): Node
 			control(locale.t("common.back"), Icon { name = "arrow-left", size = ARROW, glyph_stroke = true }, props.can_back, props.on_back),
 			ui.div { w = CONTROL_GAP, shrink = 0 },
 			control(locale.t("ds.title_bar.forward"), Icon { name = "arrow-right", size = ARROW, glyph_stroke = true }, props.can_forward, props.on_forward),
+			if props.on_search then ui.div { w = GROUP_GAP, shrink = 0 } else nil,
+			if props.on_search
+				then control(
+					locale.t("ds.title_bar.search"),
+					Icon { name = "search", size = 16, glyph_stroke = true, color = "$zeron.bar.ink" },
+					nil,
+					props.on_search,
+					"titlebar-search",
+					locale.s("ds.title_bar.search_tooltip", { key = ui.shortcut_text("cmd+k") })
+				)
+				else nil,
 		}
 	)
 	if props.actions then
@@ -576,12 +620,14 @@ end)
 local function controls_end(full: boolean?, tracked: boolean?): number
 	local at = if full == nil then (if tracked == false then full_screen_now() else full_screen()) else full
 	local start = toggle_in(at, tracked ~= false)
-	return start + controls_w(start)
+	local logo = if tracked == false then active_logo:peek() else active_logo:get()
+	local search = if tracked == false then active_search:peek() else active_search:get()
+	return start + controls_w(start, logo, search)
 end
 -- Where the last of them ends: `controls_end` less the row's own room past it.
 local function last_control_end(): number
 	local start = toggle_in(full_screen(), true)
-	return start + controls_w(start) - controls_tail(start)
+	return start + controls_w(start, active_logo:get(), active_search:get()) - controls_tail(start)
 end
 
 -- `window_buttons_right()`, `actions_right()`, `middle()`: where the

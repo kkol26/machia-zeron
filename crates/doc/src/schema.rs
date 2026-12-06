@@ -164,6 +164,15 @@ struct DocPartJson {
     review: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     chats: Option<Vec<String>>,
+    /// Subtask proposal part fields (`kind: "subtaskProposal"`, additive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proposal_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
 }
 
 /// App parts → doc part json (mirror of `toDocParts`).
@@ -299,6 +308,21 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             to_harness: to_harness.clone(),
             ..Default::default()
         },
+        MessagePart::SubtaskProposal {
+            id,
+            proposal_id,
+            project_id,
+            task_ids,
+            title,
+        } => DocPartJson {
+            id: id.clone(),
+            kind: "subtaskProposal".into(),
+            proposal_id: Some(proposal_id.clone()),
+            project_id: Some(project_id.clone()),
+            task_ids: Some(task_ids.clone()),
+            title: title.clone(),
+            ..Default::default()
+        },
     })
 }
 
@@ -380,6 +404,13 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
             to: p.to_provider.unwrap_or_default(),
             from_harness: p.from_harness,
             to_harness: p.to_harness,
+        },
+        "subtaskProposal" => MessagePart::SubtaskProposal {
+            id: p.id,
+            proposal_id: p.proposal_id.unwrap_or_default(),
+            project_id: p.project_id.unwrap_or_default(),
+            task_ids: p.task_ids.unwrap_or_default(),
+            title: p.title,
         },
         _ => MessagePart::Text {
             id: p.id,
@@ -1335,6 +1366,80 @@ impl SessionDoc {
         Err(DocError::Schema(format!("command {command_id} not found")))
     }
 
+    /// Replace the text parts of a user message, keeping its position and any
+    /// non-text parts. Compare against the editor's original to reject stale edits.
+    pub fn replace_user_message_text(
+        &self,
+        message_id: &str,
+        original: &str,
+        replacement: &str,
+    ) -> Result<(), DocError> {
+        let messages = self.doc.get_list("messages");
+        for i in 0..messages.len() {
+            let Some(loro::ValueOrContainer::Container(loro::Container::Map(entry))) =
+                messages.get(i)
+            else {
+                continue;
+            };
+            if !matches!(entry.get("id"), Some(loro::ValueOrContainer::Value(LoroValue::String(id))) if id.as_str() == message_id)
+                || !matches!(entry.get("role"), Some(loro::ValueOrContainer::Value(LoroValue::String(role))) if role.as_str() == "user")
+            {
+                continue;
+            }
+            let Some(loro::ValueOrContainer::Container(loro::Container::List(parts))) =
+                entry.get("parts")
+            else {
+                break;
+            };
+            let text_parts: Vec<_> = (0..parts.len())
+                .filter_map(|index| {
+                    let Some(loro::ValueOrContainer::Container(loro::Container::Map(part))) =
+                        parts.get(index)
+                    else {
+                        return None;
+                    };
+                    matches!(part.get("kind"), Some(loro::ValueOrContainer::Value(LoroValue::String(kind))) if kind.as_str() == "text")
+                        .then_some((index, part))
+                })
+                .collect();
+            let current = text_parts
+                .iter()
+                .map(|(_, part)| match part.get("text") {
+                    Some(loro::ValueOrContainer::Container(loro::Container::Text(text))) => {
+                        text.to_string()
+                    }
+                    Some(loro::ValueOrContainer::Value(LoroValue::String(text))) => text.to_string(),
+                    _ => String::new(),
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            if current == replacement {
+                return Ok(());
+            }
+            if current != original {
+                return Err(DocError::Schema("The prompt changed while it was being edited".into()));
+            }
+            if let Some((_, first)) = text_parts.first() {
+                let text = first.insert_container("text", LoroText::new())?;
+                text.insert(0, replacement)?;
+                for (index, _) in text_parts.iter().skip(1).rev() {
+                    parts.delete(*index, 1)?;
+                }
+            } else {
+                push_part(
+                    &parts,
+                    &MessagePart::Text {
+                        id: "edited-text".into(),
+                        text: replacement.into(),
+                    },
+                )?;
+            }
+            self.commit();
+            return Ok(());
+        }
+        Err(DocError::Schema("The prompt no longer exists".into()))
+    }
+
     /// Stamp a terminal status on an existing message entry by id (recovery:
     /// abandoned `streaming` entries from a dead run are stamped `aborted`).
     /// Returns `false` when no entry with that id exists.
@@ -1707,6 +1812,18 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
     }
     if let Some(chats) = &doc_part.chats {
         map.insert("chats", loro_value_from_json(&serde_json::json!(chats)))?;
+    }
+    if let Some(proposal_id) = &doc_part.proposal_id {
+        map.insert("proposalId", proposal_id.as_str())?;
+    }
+    if let Some(project_id) = &doc_part.project_id {
+        map.insert("projectId", project_id.as_str())?;
+    }
+    if let Some(task_ids) = &doc_part.task_ids {
+        map.insert("taskIds", loro_value_from_json(&serde_json::json!(task_ids)))?;
+    }
+    if let Some(title) = &doc_part.title {
+        map.insert("title", title.as_str())?;
     }
     Ok(())
 }

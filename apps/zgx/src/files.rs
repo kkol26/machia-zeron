@@ -252,6 +252,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let f = f.clone();
         async move { crate::plugins::preview::refuse("files.open_external")?; f.show(arg, false).await }
     });
+    host.async_action("files.workspace_apps", |_| async {
+        crate::workspace_apps::list().await
+    });
     let f = files.clone();
     host.async_action("files.watch", move |arg| {
         let f = f.clone();
@@ -1050,9 +1053,24 @@ impl Files {
             return Err("That file is on another device".into());
         }
         let root = opt_text(target.field("root")).ok_or("This session's folder isn't known")?;
-        let path = inside(Path::new(&root), &text(arg.field("path")))?;
-        let opened = if reveal { reveal_in_finder(&path) } else { open::that_detached(&path) };
-        opened.map_err(|error| error.to_string())?;
+        let relative = text(arg.field("path"));
+        let app = if reveal { None } else { opt_text(arg.field("app")) };
+        let (tx, mut rx) = zgx::task::latest();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<(), String> {
+                let path = inside(Path::new(&root), &relative)?;
+                let opened = if reveal {
+                    reveal_in_finder(&path)
+                } else if let Some(app) = app.as_deref() {
+                    crate::workspace_apps::open(app, &path)
+                } else {
+                    open::that_detached(&path)
+                };
+                opened.map_err(|error| error.to_string())
+            })();
+            tx.send(result);
+        });
+        rx.recv().await.ok_or("Could not open workspace")??;
         Ok(Value::Nil)
     }
 

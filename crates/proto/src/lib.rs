@@ -5,6 +5,7 @@
 
 pub mod agent;
 pub mod agent_messages;
+pub mod artifact_links;
 pub mod attachment_mentions;
 pub mod chat_mentions;
 pub mod delegation;
@@ -20,6 +21,7 @@ pub mod motion;
 pub mod plan_usage;
 pub mod preview;
 pub mod program_status;
+pub mod project_tasks;
 pub mod projectless;
 pub mod redact;
 pub mod relay_gen;
@@ -40,6 +42,7 @@ pub use entities::*;
 pub use mcp::*;
 pub use preview::*;
 pub use program_status::*;
+pub use project_tasks::*;
 pub use sidebar_pins::*;
 pub use workspace::*;
 

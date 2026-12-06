@@ -43,25 +43,36 @@ local lanes_seen = require("@app/screens/panel/lanes_seen")
 
 local M = {}
 
--- The home showing now (one panel shows at a time): its letters, whether
--- it shows, and where a letter it has no row for goes.
-type Live = { letters: { [string]: () -> () }, showing: () -> boolean, pass: (letter: string) -> () }
-local live: Live? = nil
+-- The home showing now (multiple split panes can each show one): its letters,
+-- whether it shows, whether its pane has focus, and where an unhandled letter goes.
+type Live = { letters: { [string]: () -> () }, showing: () -> boolean, focused: (() -> boolean)?, pass: (letter: string) -> () }
+local lives: { Live } = {}
 
 -- Each press of a letter the home has no row for (kept outside the views:
 -- a reload's rows see the press they saw last as seen).
 local passed = ui.state("panel_home_key", { key = "", n = 0 } :: { key: string, n: number })
 
 function M.key(e: any): boolean
-	local now = live
-	if not now or e.editing or e.cmd or e.ctrl or e.alt or e.meta or e["repeat"] then
+	if e.editing or e.cmd or e.ctrl or e.alt or e.meta or e["repeat"] then
 		return false
 	end
 	local k = e.key
 	if type(k) ~= "string" or #k ~= 1 or not string.match(k, "%a") then
 		return false
 	end
-	if not now.showing() then
+	local now: Live? = nil
+	for _, entry in lives do
+		if entry.showing() then
+			if entry.focused and entry.focused() then
+				now = entry
+				break
+			end
+			if not now then
+				now = entry
+			end
+		end
+	end
+	if not now then
 		return false
 	end
 	local letter = string.upper(k)
@@ -173,6 +184,8 @@ export type Props = {
 	-- A web address in a browser tab of the session's panel (a port's).
 	open_url: ((session: string, url: string) -> ())?,
 	showing: () -> boolean,
+	focused: (() -> boolean)?,
+	hide_place: boolean?,
 	-- How far its top stands under the panel's (its tab strip): its block
 	-- lines up with a new chat's composer beside it, which stands by the
 	-- panel's whole height.
@@ -182,7 +195,10 @@ export type Props = {
 -- ---------------------------------------------------------------------------
 -- Where it runs.
 
-local function info(sid: string): Node
+local function info(sid: string, prefix: string?, hide_place: boolean?): Node
+	local function id(name: string): string
+		return (prefix or "panel-home") .. "-" .. name
+	end
 	local function chat(): sessions.Chat?
 		return chat_of(sid)
 	end
@@ -202,6 +218,10 @@ local function info(sid: string): Node
 		local d = device()
 		return d ~= nil and not d.here and d.online == false
 	end
+	local function workspace_path(): string
+		local c, p = chat(), project()
+		return (c and c.cwd) or (p and p.path) or ""
+	end
 
 	-- The branch as plugins read it in its row's slot (`panel_branch`, and
 	-- `panel_details` under the panel's details): the session, by its id
@@ -220,12 +240,53 @@ local function info(sid: string): Node
 		end
 	end)
 
+	local function has_branch(): boolean
+		return branch() ~= ""
+	end
+	local branch_block = ui.column {
+		w_full = true,
+		PanelHome.Row {
+			id = id("branch"),
+			icon = "git-branch",
+			label = branch,
+			tooltip = if prefix then workspace_path else branch,
+			-- Plugins' part of the row (the Git plugin's +N −M), after its
+			-- name: a slot no plugin can offer, under Zeron's own name, given
+			-- the branch.
+			trail = ui.row {
+				id = id("branch-slot"),
+				shrink = 0,
+				items = "center",
+				provide = { panel_branch = branch_info },
+				ui.slot("zeron.panel.branch", { direction = "row", items = "center" }),
+			},
+		},
+		-- Plugins' rows of their own under the branch (GitHub's pull
+		-- request), given the branch: no room of its own while empty
+		-- (a row added brings its own gap over it), so nothing moves.
+		ui.column {
+			id = id("details"),
+			w_full = true,
+			provide = { panel_details = branch_info },
+			ui.slot("zeron.panel.details", { w_full = true }),
+		},
+	}
+
+	if hide_place then
+		return ui.show(has_branch, ui.column {
+			id = id("info"),
+			w_full = true,
+			gap = "$zeron.list.gap",
+			branch_block,
+		})
+	end
+
 	return ui.column {
-		id = "panel-home-info",
+		id = id("info"),
 		w_full = true,
 		gap = "$zeron.list.gap",
 		PanelHome.Row {
-			id = "panel-home-device",
+			id = id("device"),
 			lead = ui.presence(function(): string
 				return device_icon(device())
 			end, function(name: string): Node
@@ -235,6 +296,7 @@ local function info(sid: string): Node
 				local d = device()
 				return if d then d.name else locale.s("panel.home.unknown_device")
 			end,
+			tooltip = if prefix then workspace_path else nil,
 			trail = ui.show(away, ui.div {
 				role = "img",
 				label = locale.t("panel.home.away"),
@@ -249,78 +311,59 @@ local function info(sid: string): Node
 		end, function(which: string): Node
 			local p = project()
 			if which == "none" or not p then
-				return PanelHome.Row { id = "panel-home-project", icon = "folder", label = locale.t("panel.home.no_project"), tone = "muted" }
+				return PanelHome.Row { id = id("project"), icon = "folder", label = locale.t("panel.home.no_project"), tone = "muted" }
 			end
-			local id = p.id
+			local project_id = p.id
 			return PanelHome.Row {
-				id = "panel-home-project",
+				id = id("project"),
 				lead = Tile {
 					label = function(): string?
-						local now = project_of(id)
+						local now = project_of(project_id)
 						return if now then now.name else nil
 					end,
 					hue = function(): string?
-						local l = route.look(id)
-						return if l then l.hue else route.hue(id)
+						local l = route.look(project_id)
+						return if l then l.hue else route.hue(project_id)
 					end,
 					src = function(): string?
-						local l = route.look(id)
+						local l = route.look(project_id)
 						return if l then l.src else nil
 					end,
 					emoji = function(): string?
-						local l = route.look(id)
+						local l = route.look(project_id)
 						return if l then l.emoji else nil
 					end,
 					size = 16,
-					project = id,
+					project = project_id,
 				},
 				label = function(): string
-					local now = project_of(id)
+					local now = project_of(project_id)
 					return if now then now.name else ""
 				end,
 				tooltip = function(): string
-					local now = project_of(id)
+					local now = project_of(project_id)
 					return if now then now.path else ""
 				end,
 			}
 		end, { w_full = true }),
-		ui.show(function(): boolean
-			return branch() ~= ""
-		end, ui.column {
-			w_full = true,
-			PanelHome.Row {
-				id = "panel-home-branch",
-				icon = "git-branch",
-				label = branch,
-				tooltip = branch,
-				-- Plugins' part of the row (the Git plugin's +N −M), after its
-				-- name: a slot no plugin can offer, under Zeron's own name, given
-				-- the branch.
-				trail = ui.row {
-					id = "panel-home-branch-slot",
-					shrink = 0,
-					items = "center",
-					provide = { panel_branch = branch_info },
-					ui.slot("zeron.panel.branch", { direction = "row", items = "center" }),
-				},
-			},
-			-- Plugins' rows of their own under the branch (GitHub's pull
-			-- request), given the branch: no room of its own while empty
-			-- (a row added brings its own gap over it), so nothing moves.
-			ui.column {
-				id = "panel-home-details",
-				w_full = true,
-				provide = { panel_details = branch_info },
-				ui.slot("zeron.panel.details", { w_full = true }),
-			},
-		}),
+		if prefix then ui.show(function(): boolean
+			local p = project()
+			return p ~= nil and p.git and branch() == ""
+		end, PanelHome.Row {
+			id = id("checkout"), icon = "folder-with-files", tooltip = workspace_path,
+			label = function(): string
+				local p = project()
+				return if p and workspace_path() ~= p.path then "Worktree" else "Local checkout"
+			end,
+		}) else nil,
+		ui.show(has_branch, branch_block),
 	}
 end
 
 -- ---------------------------------------------------------------------------
 -- The project's run actions.
 
-local function actions(props: Props, sid: string): Node
+local function actions(props: { open_action: (string, { [string]: any }) -> (), hide_heading: boolean? }, sid: string): Node
 	-- Whose: the session's project, when it's on the session's device.
 	local function context(): { space: string, device: string, slot: string }?
 		local c = chat_of(sid)
@@ -722,7 +765,7 @@ local function actions(props: Props, sid: string): Node
 		id = "panel-home-actions",
 		w_full = true,
 		gap = "$zeron.list.gap",
-		PanelHome.Heading { label = locale.t("panel.home.actions") },
+		if props.hide_heading then nil else PanelHome.Heading { label = locale.t("panel.home.actions") },
 		ui.show(function(): boolean
 			local s = now()
 			return (s == nil or s.state == "loading") and #list:get() == 0
@@ -1256,20 +1299,22 @@ M.Page = ui.component(function(props: Props): Node
 	local mine: Live = {
 		letters = letters,
 		showing = props.showing,
+		focused = props.focused,
 		pass = function(letter: string)
 			passed:set({ key = letter, n = passed:peek().n + 1 })
 		end,
 	}
-	live = mine
+	table.insert(lives, mine)
 	ui.on_cleanup(function()
-		if live == mine then
-			live = nil
+		local index = table.find(lives, mine)
+		if index then
+			table.remove(lives, index)
 		end
 	end)
 
 	local parts: { Node } = {}
 	if sid then
-		table.insert(parts, info(sid))
+		table.insert(parts, info(sid, nil, props.hide_place))
 		table.insert(parts, actions(props, sid))
 	end
 	table.insert(
@@ -1352,5 +1397,8 @@ M.Page = ui.component(function(props: Props): Node
 		},
 	}
 end)
+
+M.Info = info
+M.Actions = actions
 
 return M

@@ -16,6 +16,7 @@ pub(crate) mod companions;
 mod providers;
 pub use providers::UsageWindowInfo;
 mod session;
+mod tasks;
 mod voice;
 pub use voice::*;
 mod types;

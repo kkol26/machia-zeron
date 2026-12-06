@@ -163,6 +163,7 @@ local function head_height(head: Head?): number
 end
 local FOOT = 26
 local ROOM_SWITCH, ROOM_TOOLS, ROOM_ALL = 440, 440, 640
+local ROOM_SAVE, ROOM_FIND = 190, 150
 -- How long opening shows nothing before the shape of lines.
 local QUIET = 140
 -- Zoom: the steps ⌘+ and ⌘− walk, and the furthest out and in.
@@ -1272,6 +1273,15 @@ local function component(props: Props): Node
 	local function has_folds(): boolean
 		return editing()
 	end
+	local function unsaved(): boolean
+		return dirty:get() and not readonly
+	end
+	row { label = "common.save", keys = "cmd+s", when = narrower(ROOM_SAVE, unsaved), on_click = save }
+	row {
+		label = "ds.file_viewer.find", icon = "search", keys = "cmd+f", when = narrower(ROOM_FIND, editing),
+		on_click = function() find_open:toggle() end,
+		checked = function() return find_open:get() end,
+	}
 	row {
 		label = "ds.file_viewer.go_to_line",
 		keys = "ctrl+g",
@@ -1430,9 +1440,7 @@ local function component(props: Props): Node
 			shrink = 0,
 			gap = "$zeron.space.hair",
 			items = "center",
-			ui.show(function(): boolean
-				return dirty:get() and not readonly
-			end, ui.div {
+			ui.show(function(): boolean return room() >= ROOM_SAVE and unsaved() end, ui.div {
 				mr = "$space.1",
 				Button { locale.t("common.save"), tone = "secondary", size = "sm", on_click = save, tooltip = tip("common.save", "cmd+s") },
 			}),
@@ -1440,7 +1448,7 @@ local function component(props: Props): Node
 			-- here), and Wrap with room. Before Preview and Source, so going
 			-- from one to the other (these come and go with Source) never
 			-- moves the switch under the pointer.
-			ui.show(editing, ui.row {
+			ui.show(function() return room() >= ROOM_FIND and editing() end, ui.row {
 				gap = "$zeron.space.hair",
 				mr = function(): any
 					return if shows({ "markdown" })() then "$space.1" else 0
@@ -1451,7 +1459,7 @@ local function component(props: Props): Node
 				end, toggle("ds.file_viewer.wrap_lines", "wrap-text", wrap, "alt+z")),
 			}),
 			ui.show(shows({ "markdown" }), source_switch()),
-			ui.show(shows({ "image" }), zoom_controls()),
+			ui.show(function() return room() >= ROOM_FIND and shows({ "image" })() end, zoom_controls()),
 			ui.show(function(): boolean
 				return has_file() and room() >= ROOM_ALL
 			end, ui.row {

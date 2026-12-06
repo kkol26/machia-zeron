@@ -18,6 +18,7 @@ pub mod chat_frames;
 pub mod dial;
 mod held_sends;
 pub mod net_path;
+pub mod project_tasks;
 pub mod registry;
 pub mod socket;
 mod store;
@@ -29,6 +30,7 @@ pub mod wake;
 pub use chat_client::{
     ChatClient, ChatDocSink, ChatEvent, ChatStatsSnapshot, ChatTuning, CheckpointFetcher,
 };
+pub use project_tasks::ProjectTasksClient;
 pub use registry::{
     ReconnectState, RegistryClient, RegistryEvent, RegistryTransport, RegistryTuning,
 };

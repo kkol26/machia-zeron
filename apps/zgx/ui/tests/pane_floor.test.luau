@@ -40,7 +40,7 @@ local function row(ids: { string }): any
 	return { kind = "row", children = kids }
 end
 local function toggle(app: any)
-	app:click('#titlebar >> role:button "Panel"')
+	app:command("shell.toggle_files")
 	app:frames(60)
 end
 local function toggle_sidebar(app: any)
@@ -128,11 +128,18 @@ test("under their least with only one side open, the panes narrow: the panel is 
 	expect(sidebar_shows(app)).to_be(false)
 	expect(panel_w(app)).to_be(360)
 	expect(expanded(app, "a1")).to_be(false)
-	-- 1100 less the panel, the window's gaps and those between: shared.
+	-- 1100 less the app rail, panel and gaps: shared.
 	for _, id in TRIO do
 		local w = pane_w(app, id)
-		expect(`{id} {w}: {w >= 239 and w <= 241}`).to_be(`{id} {w}: true`)
+		expect(`{id} {w}: {w >= 221 and w <= 223}`).to_be(`{id} {w}: true`)
+		expect(app:has(`#chat-header-{id}-project-switcher >> .project-icon`)).to_be(true)
+		local _, title_w = box(app, `#chat-header-{id}-title`)
+		expect(`{id} title {title_w} >= 48: {title_w >= 48}`).to_be(`{id} title {title_w} >= 48: true`)
 	end
+	expect(app:tree("#chat-header-a1-title")).to_contain("Fix")
+	app:click("#chat-header-a1-layout")
+	expect(app:has("#chat-header-a1-layout-split-right")).to_be(true)
+	app:key("Escape")
 	-- And closes as it opened.
 	toggle(app)
 	expect(panel_w(app) <= 1).to_be(true)
@@ -196,7 +203,7 @@ test("panes stacked are as wide as the page: one across, as a chat alone", funct
 	expect(panel_w(app)).to_be(405)
 end)
 
-test("the window narrowed: the panel gives its width, then the sidebar hides, then the panes narrow; widened, the sidebar's back", function()
+test("the window narrowed: the panel gives its width, then the sidebar hides, then the panes narrow before tool tabs", function()
 	local app = split(1500, row(PAIR))
 	toggle(app)
 	app:click('role:slider "Resize files"')
@@ -210,7 +217,7 @@ test("the window narrowed: the panel gives its width, then the sidebar hides, th
 	expect(wide > 360).to_be(true)
 	local kept = pane_w(app, "a1")
 	local w, hid_at = 1500, nil :: number?
-	while w > 760 do
+	while w > 800 do
 		w -= 20
 		app:resize(w, 800)
 		app:frames(20)
@@ -231,9 +238,13 @@ test("the window narrowed: the panel gives its width, then the sidebar hides, th
 	expect(pane_w(app, "a1") < PANE_MIN).to_be(true)
 	-- Hidden for room, not closed: the room back, the sidebar back.
 	expect(app:state("shell_collapsed")).to_be(false)
+	app:resize(720, 800)
+	app:frames(60)
+	expect(app:has("#floating-chat-title")).to_be(true)
 	app:resize(1500, 800)
 	app:frames(60)
 	expect(sidebar_shows(app)).to_be(true)
+	expect(app:has("#floating-chat-title")).to_be(false)
 end)
 
 test("the window widened beside a split: the panes take it all, the panel keeps its width", function()

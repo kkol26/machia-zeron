@@ -49,6 +49,8 @@ export type Item = {
 	project: string?,
 	-- Its own artwork (a project's favicon), in place of its hue's tile.
 	src: string?,
+	-- Use the item's icon or initial while its artwork is unavailable.
+	image_fallback: boolean?,
 	-- A picture chosen for it (a project's emoji), on its hue's wash.
 	emoji: string?,
 	description: string?,
@@ -165,6 +167,10 @@ export type Props = {
 	extra: Node?,
 	-- The panel's width (232 by default).
 	width: number?,
+	-- The scrollable list's maximum height (220 by default).
+	list_max_height: number?,
+	-- Reserve list space across tabs and searches using the unfiltered items.
+	stable_list_height: boolean?,
 	-- The caller's own trigger in place of the chip (a row of another
 	-- panel opening this one beside it, as a submenu).
 	trigger: ((menu: Menu) -> Node)?,
@@ -209,7 +215,7 @@ end
 -- The list's geometry: its height before it scrolls, the inset above its
 -- first row, and the room kept between the highlight and either edge as
 -- the keys move it (a row: what comes next always shows).
-local VIEW, INSET, GUTTER = 220, 4, ROW
+local DEFAULT_VIEW, INSET, GUTTER = 220, 4, ROW
 -- Between rows: the theme's list gap (`zeron.list.gap`, read as the list
 -- lays out: the themes load after this module); and a row's step down the
 -- list.
@@ -249,8 +255,15 @@ local function tile(item: Item): Node
 	if item.private then
 		return Avatar { seed = item.label, size = 18, label = locale.t("ds.provider_card.account") }
 	end
+	local fallback = if item.image_fallback then ui.row {
+		w = 18, h = 18, shrink = 0, items = "center", justify = "center", aria_hidden = true,
+		if item.icon
+			then Menu.glyph(item.icon, if item.hue then `$palette.{item.hue}.400` else nil)
+			else Tile { label = item.label, hue = item.hue, size = 18 },
+	} else nil
+	if fallback and not item.src then return fallback end
 	if item.hue or item.src or item.emoji then
-		return Tile { label = item.label, hue = item.hue, src = item.src, emoji = item.emoji, size = 18, project = item.project }
+		return Tile { label = item.label, hue = item.hue, src = item.src, emoji = item.emoji, size = 18, project = item.project, fallback = fallback }
 	end
 	if item.icon then
 		return Menu.glyph(item.icon)
@@ -620,11 +633,18 @@ return ui.component(function(props: Props): Node
 	-- space under it), or an empty one's message.
 	-- (Its rows as laid out: a row with a description under it is taller
 	-- than a row, so the list is as tall as its rows really are.)
+	local max_list_height = props.list_max_height or DEFAULT_VIEW
+	local function unfiltered_list_height(): number
+		return math.min(max_list_height, math.max(EMPTY_H, list_h(#items())))
+	end
 	local function list_height(): number
+		if props.stable_list_height then
+			return unfiltered_list_height()
+		end
 		if #shown:get() == 0 then
 			return EMPTY_H
 		end
-		return math.min(VIEW, whole:get())
+		return math.min(max_list_height, whole:get())
 	end
 	-- Scroll so row `i` keeps a gutter from either edge.
 	-- (A row with a description where it really is, as tall as it is.)
@@ -632,11 +652,11 @@ return ui.component(function(props: Props): Node
 		local list = shown:peek()
 		local top, h = row_at(list, i)
 		local o = offset:peek()
-		local most = math.max(0, extent(list) - VIEW)
+		local most = math.max(0, extent(list) - max_list_height)
 		if top - GUTTER < o then
 			offset:set(math.max(0, top - GUTTER))
-		elseif top + h + GUTTER > o + VIEW then
-			offset:set(math.min(most, top + h + GUTTER - VIEW))
+		elseif top + h + GUTTER > o + max_list_height then
+			offset:set(math.min(most, top + h + GUTTER - max_list_height))
 		end
 	end
 	local actions: { Action } = props.actions or {}
@@ -746,7 +766,7 @@ return ui.component(function(props: Props): Node
 		if now and i then
 			return list_h(1)
 		end
-		return math.min(VIEW, math.max(EMPTY_H, list_h(#items())))
+		return math.min(max_list_height, math.max(EMPTY_H, list_h(#items())))
 	end
 	local was_folded: boolean? = nil
 	local back_on_chosen: () -> () = function() end
@@ -1346,13 +1366,13 @@ return ui.component(function(props: Props): Node
 				local function item_row(item: Item, measure: boolean): Node
 					local r = row({
 						role = "option",
-						-- A row with a hint is heard as it reads: its name,
-						-- then its hint while that shows.
+						-- A row with a hint reads its name and visible hint.
+						-- A project's decorative initial is omitted from its name.
 						label = if item.hint
 							then function(): string
 								return if hint_shown(item) then `{item.label} {item.hint}` else item.label
 							end
-							else nil,
+							elseif item.project then item.label else nil,
 						-- What assistive technology hears the selected
 						-- state as (the check it no longer shows).
 						selected = function(): boolean
@@ -1517,6 +1537,9 @@ return ui.component(function(props: Props): Node
 							h = if props.expanded
 								then function(): number
 									return math.max(EMPTY_H, view_h:get()) - INSET * 2
+								end
+								elseif props.stable_list_height then function(): number
+									return unfiltered_list_height() - INSET * 2
 								end
 								else EMPTY_H - INSET * 2,
 							relative = true,

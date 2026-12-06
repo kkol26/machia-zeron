@@ -99,6 +99,7 @@ export type Child = {
 	created: number,
 	harness: string?,
 	agent: string?,
+	agent_icon: string?,
 	-- Started by a Zeron chat (through Zeron's tools), as a subagent or a
 	-- side chat: "subagent" | "side"; nil for one the person started.
 	child_kind: string?,

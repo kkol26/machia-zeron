@@ -10,8 +10,8 @@
 --
 -- A dialog asks one thing in the middle of the window: a title, a line
 -- saying what it means, anything of the caller's, then its buttons at the
--- foot, the way on last. Its only marks are its words and its buttons: no
--- badge, no ×. A destructive one (`tone = "danger"`) says so with its red
+-- foot, the way on last. A dialog used as a workspace can put its close
+-- button in the header. A destructive one (`tone = "danger"`) says so with its red
 -- confirm, the focus starting on Cancel so Enter can't take it by accident;
 -- `confirm_text` makes the person type a word (the branch's name) first.
 -- Any other takes Enter as its confirm.
@@ -51,8 +51,12 @@ export type DialogProps = {
 	-- A glyph over the title, for a dialog that wants one.
 	icon: Icon.Name?,
 	size: ("sm" | "md" | "lg")?,
+	width: number?,
 	confirm: Action?,
 	cancel: (string | Message | false)?,
+	-- Close in the title area instead of a footer Cancel button.
+	close_in_header: boolean?,
+	header_action: (() -> Node?)?,
 	-- A third way out, set apart at the foot's start ("Skip these updates").
 	aside: Action?,
 	-- A word to type before the confirm will go.
@@ -159,7 +163,7 @@ local function stage(props: { open: State<boolean>, label: Label, dismissable: b
 end
 
 -- The panel: a dialog's glass, corner and shadow.
-local function panel(props: ContainerProps): ContainerProps
+function M.panel(props: ContainerProps): ContainerProps
 	glass.style(props, "menu")
 	props.bg = function()
 		-- (As its glass above: solid where a popup can't blur, or what's behind shows
@@ -207,12 +211,16 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 	if props.build then
 		table.insert(children, props.build())
 	end
+	local header_action = if props.header_action then props.header_action() else nil
+	local title = ui.text { props.title, heading = 2, text_size = "$font.size.lg", line_height = "$font.line.lg", weight = "$font.weight.semibold", color = "$text.primary", wrap = true, min_w = if header_action then 0 else nil }
 	local has_field = #children > 0 or props.confirm_text ~= nil
+	local has_cancel = not props.close_in_header and props.cancel ~= false
+	local has_footer = not props.close_in_header or props.confirm ~= nil or props.aside ~= nil
 	-- Its words, its buttons and what's between them, measured as they lay
 	-- out: what's between them as tall as it is, up to the room the window
 	-- leaves, scrolling past that.
 	local head_h = ui.use_state(64)
-	local foot_h = ui.use_state(36)
+	local foot_h = ui.use_state(if has_footer then 36 else 0)
 	local content_h = ui.use_state(0)
 	local function measured(state: State<number>): (size: { w: number, h: number }) -> ()
 		return function(size: { w: number, h: number })
@@ -223,14 +231,15 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 	end
 	local function room(): number
 		local pad = (ui.theme.get("space.5") :: number?) or 20
-		return math.max(MIN_ROOM, window_height() - 2 * MARGIN - 4 * pad - head_h:get() - foot_h:get())
+		local padding = (if has_footer then 4 else 3) * pad
+		return math.max(MIN_ROOM, window_height() - 2 * MARGIN - padding - head_h:get() - foot_h:get())
 	end
 	local function content_height(): number?
 		local h = content_h:get()
 		-- (Unmeasured yet: as tall as it is.)
 		return if h > 0 then math.min(h, room()) else nil
 	end
-	return ui.column(panel {
+	return ui.column(M.panel {
 		w_full = true,
 		-- (Its words and its buttons keep their height; what's between them
 		-- gives way and scrolls in a window too short for all of it.)
@@ -257,12 +266,32 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 			on_resize = measured(head_h),
 			gap = "$zeron.space.tight",
 			shrink = 0,
+			relative = if props.close_in_header then true else nil,
+			min_h = if props.close_in_header then 28 else nil,
+			pr = if props.close_in_header then "$space.8" else nil,
 			if props.icon
 				then ui.div { pb = "$zeron.space.tight", color = "$text.secondary", Icon { name = props.icon, size = 20 } }
 				else nil,
-			ui.text { props.title, heading = 2, text_size = "$font.size.lg", line_height = "$font.line.lg", weight = "$font.weight.semibold", color = "$text.primary", wrap = true },
+			if header_action then ui.row { w_full = true, items = "center", gap = "$space.3", title, header_action } else title,
 			if props.body
-				then ui.text { props.body, text_size = "$font.size.md", line_height = 20, color = "$text.secondary", wrap = true }
+				then ui.text { props.body, text_size = "$font.size.md", line_height = "$font.line.md", color = "$text.secondary", wrap = true }
+				else nil,
+			if props.close_in_header
+				then ui.div {
+					absolute = true,
+					top = 0,
+					right = 0,
+					IconButton {
+						icon = "close",
+						label = locale.t("common.close"),
+						tone = "quiet",
+						size = "sm",
+						disabled = function(): boolean
+							return props.hold ~= nil and props.hold()
+						end,
+						on_click = close,
+					},
+				}
 				else nil,
 		},
 		-- What it asks, scrolling when the window is too short for it all.
@@ -292,7 +321,7 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 				gap = "$space.2",
 				ui.rich {
 					text_size = "$font.size.md",
-					line_height = 20,
+					line_height = "$font.line.md",
 					color = "$text.secondary",
 					ui.span { locale.t("ds.dialog.type_confirm.before") },
 					ui.span { props.confirm_text, font = "$font.mono", color = "$text.primary" },
@@ -316,7 +345,7 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 				},
 			}
 			else nil,
-		ui.row {
+		if has_footer then ui.row {
 			on_resize = measured(foot_h),
 			gap = "$space.2",
 			justify = "end",
@@ -339,7 +368,7 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 					},
 				}
 				else nil,
-			if props.cancel ~= false
+			if has_cancel
 				then Button {
 					(props.cancel or locale.t("common.cancel")) :: any,
 					tone = "secondary",
@@ -369,7 +398,7 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 					on_click = go,
 				}
 				else nil,
-		},
+		} else nil,
 	})
 end)
 
@@ -383,7 +412,7 @@ M.Dialog = ui.component(function(props: DialogProps): Node
 		label = props.title,
 		dismissable = props.dismissable ~= false,
 		hold = props.hold,
-		w = `$zeron.dialog.{props.size or "sm"}`,
+		w = props.width or `$zeron.dialog.{props.size or "sm"}`,
 		panel = function(phase: State<number>): Node
 			return DialogBody { props = props, close = close, phase = phase }
 		end,
@@ -463,7 +492,7 @@ M.Sheet = ui.component(function(props: SheetProps): Node
 				y = function()
 					return if bottom then travel() * (1 - phase:get()) else 0
 				end,
-				ui.column(panel {
+				ui.column(M.panel {
 				w_full = true,
 				h_full = true,
 				p = 0,
@@ -482,7 +511,7 @@ M.Sheet = ui.component(function(props: SheetProps): Node
 						gap = "$zeron.space.tight",
 						ui.text { props.title, heading = 2, text_size = "$font.size.lg", line_height = "$font.line.lg", weight = "$font.weight.semibold", color = "$text.primary" },
 						if props.description
-							then ui.text { props.description, text_size = "$font.size.md", line_height = 20, color = "$text.secondary", wrap = true }
+							then ui.text { props.description, text_size = "$font.size.md", line_height = "$font.line.md", color = "$text.secondary", wrap = true }
 							else nil,
 					},
 					if props.foot

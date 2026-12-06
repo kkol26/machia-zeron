@@ -1,4 +1,4 @@
--- The window's top right mirrors its top left: Expand stands off the title
+-- On a new chat the window's top right mirrors its top left: Expand stands off the title
 -- bar's panel toggle by the left cluster's gap between the sidebar toggle and
 -- Back, level with them, in each state of the panel and the sidebar, and in a
 -- panel split into groups (its top right group's Expand). The strip's tabs
@@ -65,12 +65,12 @@ local function glyph_in(app: any, scope: string, name: string, button: Box): Box
 	error(`no glyph in {name}`)
 end
 
--- The two sides mirrored, with `expand` (its name as it stands now) in `scope`.
-local function expect_mirrored(app: any, scope: string, expand: string)
+local function expect_mirrored(app: any)
+	local expand = "#panel-expand"
 	local toggle = must(app, "#titlebar", '"Toggle sidebar"')
 	local back = must(app, "#titlebar", '"Back"')
 	local panel = must(app, "#titlebar", '"Panel"')
-	local arrows = must(app, scope, expand)
+	local arrows = must(app, expand, expand)
 	expect(gap(arrows, panel)).to_be(gap(toggle, back))
 	expect(arrows.y).to_be(panel.y)
 	expect(arrows.y).to_be(toggle.y)
@@ -78,7 +78,7 @@ local function expect_mirrored(app: any, scope: string, expand: string)
 	expect(arrows.h).to_be(panel.h)
 	-- (The arrows' ink: the site's 16 of 24 units, and the stroke, the same
 	-- points at any size.)
-	local glyph = glyph_in(app, scope, expand, arrows)
+	local glyph = glyph_in(app, expand, expand, arrows)
 	expect(glyph.h * 16 / 24 + HEAVIEST_STROKE < FRAME_INK).to_be(true)
 	expect(glyph.x + glyph.w / 2).to_be(arrows.x + arrows.w / 2)
 	expect(glyph.y + glyph.h / 2).to_be(arrows.y + arrows.h / 2)
@@ -103,8 +103,6 @@ local function open_panel(): any
 	app:resize(1200, 800)
 	app:frames(30)
 	expect(app:error()).to_be_nil()
-	app:click('#shell-sidebar >> role:button "Fix the build"')
-	app:frames(20)
 	app:click('#titlebar >> role:button "Panel"')
 	expect(app:wait("#panel-open-files", { timeout_ms = 15000 })).to_be(true)
 	settled(app)
@@ -119,9 +117,9 @@ end
 
 test("Expand stands off the panel toggle as Back does off the sidebar toggle, level with them", function()
 	local app = open_panel()
-	expect_mirrored(app, "#shell", '"Expand panel"')
+	expect_mirrored(app)
 	open_files(app)
-	expect_mirrored(app, "#shell", '"Expand panel"')
+	expect_mirrored(app)
 	expect(app:error()).to_be_nil()
 end)
 
@@ -130,13 +128,13 @@ test("the corner holds with the panel expanded and with the sidebar collapsed", 
 	open_files(app)
 	app:click("#panel-expand")
 	settled(app)
-	expect_mirrored(app, "#shell", '"Collapse panel"')
+	expect_mirrored(app)
 	app:click('#titlebar >> role:button "Toggle sidebar"')
 	settled(app)
-	expect_mirrored(app, "#shell", '"Collapse panel"')
+	expect_mirrored(app)
 	app:click("#panel-expand")
 	settled(app)
-	expect_mirrored(app, "#shell", '"Expand panel"')
+	expect_mirrored(app)
 	expect(app:error()).to_be_nil()
 end)
 

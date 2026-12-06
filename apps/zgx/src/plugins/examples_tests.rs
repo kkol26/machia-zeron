@@ -3657,6 +3657,14 @@ fn git_s_tabs_are_changes_or_history_and_a_commit_opens_its_own() {
     assert!((more.x + more.width - (wrap.x + wrap.width)).abs() < 0.5, "one right edge: {more:?} {wrap:?}");
     assert!((more.width - wrap.width).abs() < 0.5, "one size: {more:?} {wrap:?}");
     assert!(app.find("#git-back").is_none());
+    git_fixture(&mut app, "width", zgx_script::Value::from(200.0));
+    app.frames(15);
+    let (scope, controls) = (app.bounds("#git-scope"), app.bounds("#git-head-controls"));
+    assert!(scope.y >= controls.y + controls.height, "{scope:?} {controls:?}");
+    let (dock, commit) = (app.bounds("#git-dock-foot"), app.bounds("#git-commit"));
+    assert!(commit.x + commit.width <= dock.x + dock.width + 0.5, "{dock:?} {commit:?}");
+    git_fixture(&mut app, "width", zgx_script::Value::from(420.0));
+    app.frames(15);
     // History at a pane's width: no way back over the list; a commit opened
     // in its place, the way back at the band's start, its title starting
     // the page under the band with no back row of its own.
@@ -3675,6 +3683,10 @@ fn git_s_tabs_are_changes_or_history_and_a_commit_opens_its_own() {
     let band_gap = more.x - (branch.x + branch.width);
     let card_gap = refresh.x - (toggle.x + toggle.width);
     assert!((band_gap - card_gap).abs() < 0.5, "one gap: {band_gap} {card_gap}");
+    git_fixture(&mut app, "width", zgx_script::Value::from(200.0));
+    app.frames(15);
+    let (header, tools) = (app.bounds("#git-history-head"), app.bounds("#git-history-tools"));
+    assert!(header.height > 40.0 && tools.x + tools.width <= header.x + header.width + 0.5, "{header:?} {tools:?}");
     // A commit opens in a tab of its own: the list stays, with no way back
     // to need.
     app.click("role:button \"Merge main into feature/graph\"");

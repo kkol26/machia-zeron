@@ -46,14 +46,19 @@ mod engine_update;
 mod editor_menu;
 mod favicons;
 mod files;
+mod workspace_apps;
 mod fonts;
 mod github;
 mod haptics;
 mod heap;
 mod images;
 mod intro_handoff;
+mod library;
+mod assistant;
+mod bots;
 mod links;
 mod pasted;
+mod visual_draft;
 mod math;
 mod mcp;
 mod menu_bar;
@@ -66,12 +71,15 @@ mod relaunch;
 mod session_home;
 mod sessions;
 mod settings;
+mod tasks;
 #[cfg(target_os = "macos")]
 mod system_sound;
 mod terminal;
 mod tool_details;
 mod themes;
 mod transparency;
+#[cfg(windows)]
+mod windows_tray;
 mod visuals;
 #[cfg(test)]
 mod audit_shots;
@@ -587,6 +595,8 @@ fn open_main(cx: &mut WindowContext, inspect: bool) {
     plugins::set_view(view);
     // Launch's allocator peak handed back once it has settled (src/heap.rs).
     heap::install(cx);
+    #[cfg(windows)]
+    windows_tray::install(cx);
 }
 
 /// Where finishing setup on this Mac is remembered: a launch signed in
@@ -726,7 +736,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     // glass's tint (ds/material).
     desktop_blur::install(cx, &host);
     let window = cx.window.clone();
-    host.action("close", move |_| window.close());
+    host.action("close", move |_| window.request_close());
     // Full screen, entered or left (`ui.invoke("window.full_screen", on)`),
     // as the green button does: macOS animates it, and `ui.window`'s
     // full_screen and its transition say so (a fixture drives the title
@@ -848,8 +858,13 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         updates::install(&host);
         // Adding a project, removing one (src/projects.rs).
         projects::install(&host);
+        // Project Task Pool, Task Manager, and multi-model orchestration (src/tasks.rs).
+        tasks::install(&host);
         // A session's files (src/files.rs): the files pane and editor.
         files::install(cx, &host);
+        library::install(&host);
+        bots::install(&host);
+        assistant::install(&host);
         // The composer's `/` commands and `$` skills, from the engine.
         completion::install(&host);
         // What a tool row opens to: its whole output or diff, fetched.
@@ -1037,6 +1052,7 @@ fn serve_with(
     images::install(&host, platform.clone());
     // A picture pasted into the composer, written out to send.
     pasted::install(&host, platform.clone());
+    visual_draft::install(&host, cx);
     // A page's icon, for the panel's browser tab.
     favicons::install(&host);
     // The project's dev servers, for the browser tab's start page.

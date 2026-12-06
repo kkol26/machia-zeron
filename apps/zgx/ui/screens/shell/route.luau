@@ -56,6 +56,7 @@ local sessions = require("@account/sessions")
 local look = require("@app/screens/shell/project_look")
 
 local M = {}
+M.PLUGINS_CATALOG = "plugins-catalog"
 
 export type Current = { name: string, project: string?, session: string?, page: string?, plugin: string? }
 export type Project = { id: string, device: string?, path: string?, name: string? }
@@ -89,7 +90,7 @@ local function parse(path: string): Route
 		return { name = "settings", params = { page = page }, path = path }
 	end
 	local plugin, ppage = string.match(path, "^/plugin/([^/]+)/([^/]+)$")
-	if plugin then
+	if plugin and ppage then
 		return { name = "plugin", params = { plugin = plugin, page = ppage }, path = path }
 	end
 	return { name = "home", params = {}, path = "/" }
@@ -527,7 +528,7 @@ local settings_page = ui.persist("shell_settings_page", nil :: string?)
 ui.effect(function()
 	local r = here()
 	local page: string = r.params.page
-	if r.name ~= "settings" or page == "profile" then
+	if r.name ~= "settings" or page == "profile" or page == M.PLUGINS_CATALOG then
 		return
 	end
 	if settings_page:peek() ~= page then
@@ -685,7 +686,8 @@ end
 -- replaces another), so a step back from any of them is back to the chats.
 function M.settings(page: string?)
 	local r = at()
-	local to = page or (if r.name == "settings" then r.params.page else nil) or reopened()
+	local current_page = if r.name == "settings" then r.params.page else nil
+	local to = page or (if current_page ~= M.PLUGINS_CATALOG then current_page else nil) or reopened()
 	if r.name == "settings" then
 		if r.params.page ~= to then
 			go("settings", { page = to }, true)
@@ -740,6 +742,36 @@ function M.leave_settings()
 	local c = M.chat:peek()
 	if c.name == "session" and c.session then
 		go("session", { id = c.session })
+	else
+		go("home")
+	end
+end
+
+-- Prefer the most recent chat in history when Home closes an overlay.
+-- A restored overlay can be the only entry, so keep the last known chat
+-- as a fallback without walking through any unrelated routes.
+function M.return_to_chat()
+	local current = at()
+	if current.name == "home" or current.name == "session" then
+		return
+	end
+	local h = history:peek()
+	for i = h.at - 1, 1, -1 do
+		local previous = parse(h.entries[i])
+		if previous.name == "home" or previous.name == "session" then
+			if router and h.at - i == 1 and router.can_back:peek() then
+				router.back()
+			elseif previous.name == "session" then
+				M.open_session(previous.params.id)
+			else
+				go("home")
+			end
+			return
+		end
+	end
+	local id = last_chat:peek()
+	if id and chat_of(id) then
+		M.open_session(id)
 	else
 		go("home")
 	end
