@@ -82,6 +82,7 @@ pub struct TurnControl {
     stop: std::sync::Arc<tokio::sync::Notify>,
     background: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     processes: std::sync::Arc<background::BackgroundWork>,
+    context_reports: std::sync::Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Sender<ContextReportReply>>>>,
     /// The agent process's pid (0: none, or not known).
     agent_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
     /// Host-prepared prompt carrying the chat's prior transcript, consumed by
@@ -90,7 +91,29 @@ pub struct TurnControl {
     recovery_prompt: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
+type ContextReportReply = tokio::sync::oneshot::Sender<Option<serde_json::Value>>;
+
 impl TurnControl {
+    fn serve_context_reports(&self) -> tokio::sync::mpsc::Receiver<ContextReportReply> {
+        let (send, recv) = tokio::sync::mpsc::channel(1);
+        *self
+            .context_reports
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(send);
+        recv
+    }
+
+    /// A breakdown from the runtime, when it supports a read-only context query.
+    pub async fn context_report(&self) -> Option<serde_json::Value> {
+        let send = self.context_reports.lock().ok()?.clone()?;
+        let (reply, receive) = tokio::sync::oneshot::channel();
+        send.try_send(reply).ok()?;
+        tokio::time::timeout(std::time::Duration::from_secs(8), receive)
+            .await
+            .ok()?
+            .ok()?
+    }
+
     /// Host: end the in-flight turn, keeping the runtime and its background work.
     pub fn stop_turn(&self) {
         self.stop.notify_one();

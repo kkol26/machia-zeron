@@ -729,7 +729,7 @@ struct LetGo {
     built: HashMap<Rc<str>, Built>,
     built_model: Option<Option<String>>,
     context: Option<f64>,
-    context_usage: (Option<f64>, Option<f64>),
+    context_usage: zeron_proto::ContextUsage,
 }
 
 /// How long a chat let go of is kept for a view to open again, and how many
@@ -1195,7 +1195,7 @@ struct Open {
     context: Option<f64>,
     /// What the context holds as the agent last reported it: tokens in it
     /// and the window's size (either may be missing), for the ring's card.
-    context_usage: (Option<f64>, Option<f64>),
+    context_usage: zeron_proto::ContextUsage,
     queue: Vec<Json>,
     /// Its messages on their way and not yet taken by its agent, as the engine's
     /// `WatchWaitingMessages` lists them (none from an engine without it).
@@ -1447,6 +1447,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     // app's `stop_background_task`): whether it's stopping.
     host.async_action("chat.stop_task", move |args| async move { stop_task(args).await.map_err(String::from) });
     host.async_action("chat.stop_waiting", move |id| async move { stop_waiting(text(&id)).await.map_err(String::from) });
+    host.async_action("chat.context_report", |id| async move { context_report(text(&id)).await.map_err(String::from) });
     // A new chat's agent, started before its first message (screens/chat/warm).
     host.async_action("chat.warm", move |args| async move { warm(args).await.map_err(String::from) });
     host.async_action("chat.unwarm", move |args| async move { unwarm(args).await.map_err(String::from) });
@@ -2817,10 +2818,9 @@ impl View {
         let applied = 'applied: {
             let mut slot = self.open.borrow_mut();
             let Some(open) = slot.as_mut() else { return };
-            if let Some(usage) = frame.get("contextUsage").filter(|u| !u.is_null()) {
-                let (tokens, window) = (usage["tokens"].as_f64(), usage["window"].as_f64());
-                open.context = tokens.zip(window).filter(|(_, w)| *w > 0.).map(|(t, w)| (t / w).min(1.));
-                open.context_usage = (tokens, window);
+            if let Some(usage) = frame.get("contextUsage") {
+                open.context_usage = serde_json::from_value(usage.clone()).unwrap_or_default();
+                open.context = open.context_usage.fraction().map(|fraction| fraction.min(1.));
             }
             // Opened with all its rows (another view's, or its own with the
             // model's name moved): not down to the newest few, until the
@@ -4129,6 +4129,18 @@ async fn stop_waiting(id: String) -> Result<Value, Outcome> {
         .await
         .map_err(|e| engine::outcome(&e))?;
     Ok(Value::Bool(answer["stopped"].as_bool() == Some(true)))
+}
+
+async fn context_report(id: String) -> Result<Value, Outcome> {
+    if id.is_empty() {
+        return Err("missing");
+    }
+    let chats = CHATS.with(Rc::clone);
+    let mut params = json!({ "chatId": id });
+    if let Some(target) = chats.chat(&id).and_then(|chat| chats.target(&chat)) {
+        params["targetDeviceId"] = json!(target);
+    }
+    engine::get().call("GetChatContextReport", params).await.map(json_value).map_err(|err| engine::outcome(&err))
 }
 
 thread_local! {
@@ -7277,8 +7289,9 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         // else Send now, which stops the turn).
         ("steers", Value::Bool(chats.steers(harness))),
         ("context", open.context.map(Value::Num).unwrap_or(Value::Nil)),
-        ("context_tokens", open.context_usage.0.map(Value::Num).unwrap_or(Value::Nil)),
-        ("context_window", open.context_usage.1.map(Value::Num).unwrap_or(Value::Nil)),
+        ("context_tokens", open.context_usage.tokens.map(|n| Value::Num(n as f64)).unwrap_or(Value::Nil)),
+        ("context_window", open.context_usage.window.map(|n| Value::Num(n as f64)).unwrap_or(Value::Nil)),
+        ("context_call", open.context_usage.last_call.and_then(|call| serde_json::to_value(call).ok()).map(json_value).unwrap_or(Value::Nil)),
         ("ask", ask),
         ("queue", Value::List(queue.into())),
         ("waiting", waiting_value(&open.waiting)),

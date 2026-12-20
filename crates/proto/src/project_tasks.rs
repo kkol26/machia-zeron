@@ -76,6 +76,8 @@ pub struct ModelSlot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_target: Option<DeviceTarget>,
 }
 
@@ -261,10 +263,24 @@ pub enum AttemptStatus {
     Cancelled,
 }
 
+/// Provider-reported usage for the worker conversation, including retries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AttemptUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_input_tokens: Option<u64>,
+}
+
 /// One isolated implementation attempt (and its CI + review record).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttemptRun {
+    /// Original workflow track before model expansion. pair_index is the run slot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_track_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AttemptUsage>,
     pub id: AttemptId,
     #[serde(default)]
     pub label: String,
@@ -273,10 +289,31 @@ pub struct AttemptRun {
     pub implementer: ModelSlot,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_chat_id: Option<ChatId>,
+    /// Conversations and check results, indexed by the resolved stage ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stage_traces: BTreeMap<String, StageTrace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_stage_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// Exact starting commit shared by competing implementations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_started_at: Option<i64>,
+    /// Immutable commit or tree object ID for this candidate; never inferred from a branch name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_revision: Option<String>,
+    /// Attempt execution generation used to reject late worker writes.
+    #[serde(default)]
+    pub generation: u64,
+    /// True when a newer attempt has replaced this result.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub superseded: bool,
     #[serde(default)]
     pub status: AttemptStatus,
     #[serde(default)]
@@ -295,6 +332,178 @@ pub struct AttemptRun {
     pub created_at: i64,
     #[serde(default)]
     pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StageTrace {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<StageAgent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<CiRunResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StageAgent {
+    pub chat_id: ChatId,
+    pub model: ModelSlot,
+}
+
+/// Durable integration status for a task's selected candidate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum IntegrationStatus {
+    Pending,
+    Requested,
+    Integrated {
+        revision: String,
+        target_ref: String,
+        verified_at: i64,
+    },
+    NotRequired,
+}
+
+/// Verifiable evidence that a candidate revision was integrated onto a target ref.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrationReceipt {
+    pub attempt_id: AttemptId,
+    pub candidate_revision: String,
+    pub target_ref: String,
+    pub recorded_at: i64,
+    #[serde(default)]
+    pub verified: bool,
+}
+
+/// Durable pending external/async effects kept visible across restarts and closures.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PendingEffect {
+    IntegrationPending {
+        attempt_id: AttemptId,
+        candidate_revision: String,
+        target_ref: String,
+        requested_at: i64,
+    },
+    WorkerStopPending {
+        requested_by: UserId,
+        requested_at: i64,
+        attempt_generation: u64,
+    },
+}
+
+/// Semantic class of a dependency edge between tasks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum DependencyKind {
+    /// Pure scheduling hold (e.g. checkout/file overlap added by the Task Manager).
+    SchedulingHold,
+    /// Non-code outcome delivery (e.g. audit report or prototype).
+    DeliveredOutcome,
+    /// Code dependency requiring verified evidence on a target ref.
+    #[default]
+    TargetRevision,
+}
+
+/// Who created a dependency edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum DependencySource {
+    #[default]
+    Declared,
+    Manager,
+}
+
+/// Explicit per-edge exception allowing one dependent task to proceed without integration evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DependencyWaiver {
+    pub waived_by: UserId,
+    pub waived_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Recorded user resolution for an unresolved dependency edge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DependencyResolution {
+    Wait,
+    Proceeded,
+    Redirected {
+        from_task_id: TaskId,
+        to_task_id: TaskId,
+        at: i64,
+    },
+    Cancelled,
+}
+
+/// Typed dependency edge metadata for a task's prerequisite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DependencyEdge {
+    pub prerequisite_task_id: TaskId,
+    #[serde(default)]
+    pub kind: DependencyKind,
+    #[serde(default)]
+    pub source: DependencySource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_target_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiver: Option<DependencyWaiver>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<DependencyResolution>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskClosureKind {
+    ManualComplete,
+    Cancelled,
+    AutoComplete,
+}
+
+/// Audit record for deliberate task closure.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskClosure {
+    pub kind: TaskClosureKind,
+    pub actor: UserId,
+    pub closed_at: i64,
+    #[serde(default)]
+    pub attempt_generation: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StopState {
+    Stopping,
+    Paused,
+}
+
+/// Persisted stop/pause intent written before interrupting harness workers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopIntent {
+    pub state: StopState,
+    pub actor: UserId,
+    pub requested_at: i64,
+    #[serde(default)]
+    pub attempt_generation: u64,
+}
+
+/// Project policy controlling when completed tasks are hidden from the active board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum BoardRetentionPolicy {
+    #[default]
+    Manual,
+    AfterDays {
+        days: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -396,25 +605,68 @@ pub struct ProjectTask {
     /// Proposal edits keyed by stage ID. Older proposals may only have a resolved snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sdlc_overrides: Option<BTreeMap<String, ProposalStageOverride>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sdlc_tracks: Vec<ProposalTrack>,
+    /// Optional workflow preset ID assigned to this task (before approval).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_id: Option<String>,
     /// Currently executing custom SDLC stage id/name (when `sdlc_stages` is active).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_stage_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_stage_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_request: Option<TaskRevisionRequest>,
 
     // Lifecycle
     #[serde(default)]
     pub status: TaskStatus,
+    /// Monotonically increasing task version for optimistic concurrency checks.
+    #[serde(default)]
+    pub version: u64,
+    /// Execution generation incremented on each scheduler claim.
+    #[serde(default)]
+    pub attempt_generation: u64,
     #[serde(default)]
     pub attempts: Vec<AttemptRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_attempt_id: Option<AttemptId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_candidate_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integration_status: Option<IntegrationStatus>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub integration_receipts: Vec<IntegrationReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependency_edges: Vec<DependencyEdge>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_effects: Vec<PendingEffect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closure: Option<TaskClosure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_intent: Option<StopIntent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_from_board_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_by: Option<UserId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager_note: Option<String>,
     #[serde(default)]
     pub created_at: i64,
     #[serde(default)]
     pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskRevisionRequest {
+    pub attempt_id: AttemptId,
+    pub stage_id: String,
+    pub instructions: String,
 }
 
 impl ProjectTask {
@@ -818,6 +1070,46 @@ pub struct ProposalStageLoop {
     pub max_iterations: u8,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalTrack {
+    pub id: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// The resolved stages of this workflow at planning time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<ResolvedSdlcStage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub implementer: Option<ModelSlot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub implementers: Vec<ModelSlot>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub implementer_council: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub processes: BTreeMap<String, TrackProcess>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TrackProcess {
+    Check { steps: Vec<TrackCheckStep>, failure: ProposalStageLoop },
+    Review {
+        reviewers: Vec<ModelSlot>,
+        instructions: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        council: Option<bool>,
+        quorum: CouncilQuorum,
+        failure: ProposalStageLoop,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TrackCheckStep {
+    Command { command: String },
+    Model { model: ModelSlot, instructions: String },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CompletionRuleTarget {
@@ -826,16 +1118,54 @@ pub enum CompletionRuleTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CompletionRule {
     pub name: String,
     pub instructions: String,
     pub target: CompletionRuleTarget,
 }
 
+/// One execution track inside a named `WorkflowPreset` (1 track = single, 2+ tracks = parallel workflows).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowTrack {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sdlc_pipeline: Vec<SdlcStage>,
+}
+
+/// Named, user-creatable workflow definition containing 1..N parallel tracks and per-slant stage settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowPreset {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracks: Vec<WorkflowTrack>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskWorkspace {
+    CurrentCheckout,
+    IsolatedWorkspace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskGitDelivery {
+    DirectCommit,
+    MergeBranch,
+}
+
 /// Global + per-project 4-role model settings + optional custom SDLC pipeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskRoleSettings {
+    /// None inherits the global preference. Detached worktrees are the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_task_branches: Option<bool>,
     #[serde(default)]
     pub orchestrator: OrchestratorRoleSettings,
     #[serde(default)]
@@ -847,14 +1177,35 @@ pub struct TaskRoleSettings {
     /// Ordered post-orchestrator SDLC stages. Empty falls back to legacy `implementer` -> `reviewer`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sdlc_pipeline: Vec<SdlcStage>,
+    /// Freeform named workflows (each with 1 or more parallel tracks).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workflows: Vec<WorkflowPreset>,
+    /// Which workflow in `workflows` is currently active by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_workflow_id: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub slant_guidance: BTreeMap<String, String>,
     /// None keeps legacy rules or inherits global rules. An empty map removes all rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion_rules: Option<BTreeMap<String, CompletionRule>>,
+    /// Policy controlling whether completed tasks stay on the board until removed manually or after N days.
+    #[serde(default)]
+    pub board_retention: BoardRetentionPolicy,
 }
 
 impl TaskRoleSettings {
+    pub fn find_workflow(&self, id: &str) -> Option<&WorkflowPreset> {
+        self.workflows.iter().find(|wf| wf.id == id)
+    }
+
+    pub fn active_workflow(&self) -> Option<&WorkflowPreset> {
+        if let Some(id) = &self.active_workflow_id
+            && let Some(wf) = self.find_workflow(id)
+        {
+            return Some(wf);
+        }
+        self.workflows.first()
+    }
     pub fn legacy_completion_rules(&self) -> BTreeMap<String, CompletionRule> {
         let mut rules = BTreeMap::new();
         for (id, name, instructions, target) in [
@@ -924,7 +1275,8 @@ impl TaskRoleSettings {
             .join("-");
         let mut resolved = Vec::with_capacity(self.sdlc_pipeline.len());
         for stage in &self.sdlc_pipeline {
-            if !stage.only_slants.is_empty()
+            let required = stage.id == "implementation";
+            if !required && !stage.only_slants.is_empty()
                 && !stage
                     .only_slants
                     .iter()
@@ -933,9 +1285,9 @@ impl TaskRoleSettings {
                 continue;
             }
             let override_entry = stage.slant_overrides.get(&key).or_else(|| stage.slant_overrides.get(&slant_id));
-            if matches!(override_entry, Some(SlantStageOverride::Skip))
+            if !required && (matches!(override_entry, Some(SlantStageOverride::Skip))
                 || (stage.skip_by_default && !matches!(override_entry, Some(SlantStageOverride::Override { .. })))
-            {
+            ) {
                 continue;
             }
 
@@ -972,7 +1324,8 @@ impl TaskRoleSettings {
                 }
             }
 
-            if stage.kind == SdlcStageKind::Work && models.is_empty() {
+            let kind = if required { SdlcStageKind::Work } else { stage.kind };
+            if kind == SdlcStageKind::Work && models.is_empty() {
                 models.push(fallback_implementer.clone());
             }
             if stage.kind == SdlcStageKind::Check && commands.is_empty() {
@@ -1004,14 +1357,34 @@ impl TaskRoleSettings {
             resolved.push(ResolvedSdlcStage {
                 id: stage.id.clone(),
                 name: stage.name.clone(),
-                kind: stage.kind,
+                kind,
                 models,
                 council,
                 quorum,
                 commands,
                 instructions,
                 max_iterations: stage.max_iterations.unwrap_or(default_iters),
-                loop_target: stage.loop_target.clone(),
+                loop_target: if required { None } else { stage.loop_target.clone() },
+            });
+        }
+        if let Some(index) = resolved.iter().position(|stage| stage.kind == SdlcStageKind::Work) {
+            if index > 0 {
+                let mut implementation = resolved.remove(index);
+                implementation.loop_target = None;
+                resolved.insert(0, implementation);
+            }
+        } else {
+            resolved.insert(0, ResolvedSdlcStage {
+                id: "implementation".into(),
+                name: "Implementation".into(),
+                kind: SdlcStageKind::Work,
+                models: vec![fallback_implementer.clone()],
+                council: false,
+                quorum: CouncilQuorum::default(),
+                commands: Vec::new(),
+                instructions: self.implementer.instructions.clone(),
+                max_iterations: 1,
+                loop_target: None,
             });
         }
         resolved
@@ -1027,6 +1400,36 @@ pub struct TaskSettings {
     pub per_project: BTreeMap<ProjectId, TaskRoleSettings>,
     #[serde(default)]
     pub auto_queue_projects: std::collections::BTreeSet<ProjectId>,
+    #[serde(default)]
+    pub execution: TaskExecutionDefaults,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskExecutionDefaults {
+    #[serde(default)]
+    pub global: TaskExecutionPreferences,
+    #[serde(default)]
+    pub per_project: BTreeMap<ProjectId, TaskExecutionPreferences>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskExecutionPreferences {
+    pub workspace: Option<TaskWorkspace>,
+    pub git_delivery: Option<TaskGitDelivery>,
+    pub access: Option<crate::AccessMode>,
+}
+
+impl TaskExecutionDefaults {
+    pub fn effective_for(&self, project: &str) -> TaskExecutionPreferences {
+        let local = self.per_project.get(project).copied().unwrap_or_default();
+        TaskExecutionPreferences {
+            workspace: local.workspace.or(self.global.workspace),
+            git_delivery: local.git_delivery.or(self.global.git_delivery),
+            access: local.access.or(self.global.access),
+        }
+    }
 }
 
 impl TaskSettings {
@@ -1102,12 +1505,14 @@ mod tests {
                         harness: HarnessId::Codex,
                         model: "gpt-5.3-codex".into(),
                         effort: Some("high".into()),
+                        fast: None,
                         device_target: None,
                     },
                     ModelSlot {
                         harness: HarnessId::ClaudeCode,
                         model: "claude-sonnet-4-6".into(),
                         effort: None,
+                        fast: None,
                         device_target: Some(DeviceTarget::Local),
                     },
                 ],
@@ -1115,6 +1520,7 @@ mod tests {
                     harness: HarnessId::Antigravity,
                     model: "gemini-3-pro".into(),
                     effort: None,
+                    fast: None,
                     device_target: None,
                 },
                 selection_mode: SelectionMode::ReviewerPicksBest,
@@ -1123,11 +1529,27 @@ mod tests {
             auto_merge: false,
             sdlc_stages: Vec::new(),
             sdlc_overrides: None,
+            sdlc_tracks: Vec::new(),
+            workflow_id: None,
             current_stage_id: None,
             current_stage_name: None,
+            revision_request: None,
             status: TaskStatus::Proposed,
+            version: 0,
+            attempt_generation: 0,
             attempts: Vec::new(),
             selected_attempt_id: None,
+            selected_candidate_revision: None,
+            target_ref: None,
+            integration_status: None,
+            integration_receipts: Vec::new(),
+            delivered_outcome: None,
+            dependency_edges: Vec::new(),
+            pending_effects: Vec::new(),
+            closure: None,
+            stop_intent: None,
+            removed_from_board_at: None,
+            removed_by: None,
             manager_note: None,
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
@@ -1162,6 +1584,7 @@ mod tests {
                     harness: HarnessId::Codex,
                     model: "gpt-5.3-codex".into(),
                     effort: None,
+                    fast: None,
                     device_target: None,
                 },
                 reviewer: None,
@@ -1171,6 +1594,7 @@ mod tests {
                     harness: HarnessId::Codex,
                     model: "gpt-5.3-codex".into(),
                     effort: None,
+                    fast: None,
                     device_target: None,
                 },
                 council: vec![
@@ -1178,12 +1602,14 @@ mod tests {
                         harness: HarnessId::ClaudeCode,
                         model: "claude-sonnet-4-6".into(),
                         effort: None,
+                        fast: None,
                         device_target: None,
                     },
                     ModelSlot {
                         harness: HarnessId::Grok,
                         model: "grok-4.7".into(),
                         effort: None,
+                        fast: None,
                         device_target: None,
                     },
                 ],
@@ -1196,18 +1622,21 @@ mod tests {
                         harness: HarnessId::ClaudeCode,
                         model: "claude-sonnet-4-6".into(),
                         effort: None,
+                        fast: None,
                         device_target: None,
                     },
                     reviewer: ModelSlot {
                         harness: HarnessId::Antigravity,
                         model: "gemini-3-pro".into(),
                         effort: None,
+                        fast: None,
                         device_target: None,
                     },
                     additional_reviewers: vec![ModelSlot {
                         harness: HarnessId::Grok,
                         model: "grok-4.7".into(),
                         effort: None,
+                        fast: None,
                         device_target: None,
                     }],
                     quorum: Some(CouncilQuorum::Majority),
@@ -1299,18 +1728,21 @@ mod tests {
             harness: HarnessId::Codex,
             model: "gpt-5.3-codex".into(),
             effort: None,
+            fast: None,
             device_target: None,
         };
         let opus = ModelSlot {
             harness: HarnessId::ClaudeCode,
             model: "claude-opus-4-6".into(),
             effort: None,
+            fast: None,
             device_target: None,
         };
         let gemini = ModelSlot {
             harness: HarnessId::Antigravity,
             model: "gemini-3.1-pro".into(),
             effort: None,
+            fast: None,
             device_target: None,
         };
 
@@ -1407,5 +1839,38 @@ mod tests {
         role.sdlc_pipeline[0].slant_overrides.insert("design-systems".into(), SlantStageOverride::Skip);
         let design = role.resolve_pipeline_for(&TaskDomain::Custom("Design Systems".into()), &codex, &[]);
         assert_eq!(design.iter().map(|stage| stage.id.as_str()).collect::<Vec<_>>(), ["impl", "visual-qa"]);
+    }
+
+    #[test]
+    fn workflow_presets_roundtrip_and_lookup() {
+        let mut role = TaskRoleSettings::default();
+        role.workflows = vec![
+            WorkflowPreset {
+                id: "wf-verified".into(),
+                name: "Default Verified".into(),
+                tracks: vec![WorkflowTrack {
+                    id: "track-a".into(),
+                    name: "Track A".into(),
+                    sdlc_pipeline: Vec::new(),
+                }],
+            },
+            WorkflowPreset {
+                id: "wf-compare".into(),
+                name: "Full vs Lean Compare".into(),
+                tracks: vec![
+                    WorkflowTrack { id: "track-a".into(), name: "Full".into(), sdlc_pipeline: Vec::new() },
+                    WorkflowTrack { id: "track-b".into(), name: "Lean".into(), sdlc_pipeline: Vec::new() },
+                ],
+            },
+        ];
+        role.active_workflow_id = Some("wf-compare".into());
+
+        let encoded = serde_json::to_value(&role).unwrap();
+        let decoded: TaskRoleSettings = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, role);
+        assert_eq!(decoded.active_workflow().map(|w| w.id.as_str()), Some("wf-compare"));
+        assert_eq!(decoded.find_workflow("wf-verified").map(|w| w.tracks.len()), Some(1));
+        assert_eq!(decoded.find_workflow("wf-compare").map(|w| w.tracks.len()), Some(2));
+        assert!(decoded.find_workflow("missing").is_none());
     }
 }

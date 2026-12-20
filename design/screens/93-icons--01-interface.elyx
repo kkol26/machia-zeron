@@ -1,0 +1,83 @@
+use "../../apps/zgx/fonts/Geist.ttf"
+use "../../apps/zgx/fonts/Geist-SemiBold.ttf"
+import "./theme.elyx" as theme
+import "../../apps/zgx/ui/assets/icons/ui/home.svg" as svghome
+import "../../apps/zgx/ui/assets/icons/ui/magic-stick.svg" as svgmagicstick
+import "../../apps/zgx/ui/assets/icons/ui/folder.svg" as svgfolder
+import "../../apps/zgx/ui/assets/icons/ui/calendar.svg" as svgcalendar
+import "../../apps/zgx/ui/assets/icons/ui/palette.svg" as svgpalette
+import "../../apps/zgx/ui/assets/icons/ui/filter.svg" as svgfilter
+import "../../apps/zgx/ui/assets/icons/ui/pen-new-square.svg" as svgpennewsquare
+import "../../apps/zgx/ui/assets/icons/ui/plus.svg" as svgplus
+import "../../apps/zgx/ui/assets/icons/ui/settings.svg" as svgsettings
+import "../../apps/zgx/ui/assets/icons/ui/checklist.svg" as svgchecklist
+import "../../apps/zgx/ui/assets/icons/ui/search.svg" as svgsearch
+import "../../apps/zgx/ui/assets/icons/ui/arrow-left.svg" as svgarrowleft
+import "../../apps/zgx/ui/assets/icons/ui/arrow-right.svg" as svgarrowright
+import "../../apps/zgx/ui/assets/icons/ui/microphone.svg" as svgmicrophone
+import "../../apps/zgx/ui/assets/icons/ui/upload-minimalistic.svg" as svguploadminimalistic
+import "../../apps/zgx/ui/assets/icons/ui/split-columns.svg" as svgsplitcolumns
+import "../../apps/zgx/ui/assets/icons/ui/git-branch.svg" as svggitbranch
+import "../../apps/zgx/ui/assets/icons/ui/access-full.svg" as svgaccessfull
+import "../../apps/zgx/ui/assets/icons/ui/cursor.svg" as svgcursor
+import "../../apps/zgx/ui/assets/icons/ui/terminal.svg" as svgterminal
+import "../../apps/zgx/ui/assets/icons/ui/tuning.svg" as svgtuning
+import "../../apps/zgx/ui/assets/icons/ui/download.svg" as svgdownload
+import "../../apps/zgx/ui/assets/icons/ui/expand-arrows.svg" as svgexpandarrows
+import "../../apps/zgx/ui/assets/icons/ui/laptop.svg" as svglaptop
+
+export screen = frame {
+  width: 680px, height: 592px, fill: theme.colors.workspace,
+  children: [label1, glyph2, label3, glyph4, label5, glyph6, label7, glyph8, label9, glyph10, label11, glyph12, label13, glyph14, label15, glyph16, label17, glyph18, label19, glyph20, label21, glyph22, label23, glyph24, label25, glyph26, label27, glyph28, label29, glyph30, label31, glyph32, label33, glyph34, label35, glyph36, label37, glyph38, label39, glyph40, label41, glyph42, label43, glyph44, label45, glyph46, label47, glyph48, label49],
+  label1 = text {left: 30px, top: 26px, contents: "Interface icons", font-size: 21, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph2 = asset {left: 30px, top: 98px, width: 20px, height: 20px, contents: svghome, fill: theme.colors.ink},
+  label3 = text {left: 61px, top: 100px, contents: "home", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph4 = asset {left: 244px, top: 98px, width: 20px, height: 20px, contents: svgmagicstick, fill: theme.colors.ink},
+  label5 = text {left: 275px, top: 100px, contents: "magic-stick", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph6 = asset {left: 458px, top: 98px, width: 20px, height: 20px, contents: svgfolder, fill: theme.colors.ink},
+  label7 = text {left: 489px, top: 100px, contents: "folder", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph8 = asset {left: 30px, top: 158px, width: 20px, height: 20px, contents: svgcalendar, fill: theme.colors.ink},
+  label9 = text {left: 61px, top: 160px, contents: "calendar", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph10 = asset {left: 244px, top: 158px, width: 20px, height: 20px, contents: svgpalette, fill: theme.colors.ink},
+  label11 = text {left: 275px, top: 160px, contents: "palette", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph12 = asset {left: 458px, top: 158px, width: 20px, height: 20px, contents: svgfilter, fill: theme.colors.ink},
+  label13 = text {left: 489px, top: 160px, contents: "filter", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph14 = asset {left: 30px, top: 218px, width: 20px, height: 20px, contents: svgpennewsquare, fill: theme.colors.ink},
+  label15 = text {left: 61px, top: 220px, contents: "pen-new-square", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph16 = asset {left: 244px, top: 218px, width: 20px, height: 20px, contents: svgplus, fill: theme.colors.ink},
+  label17 = text {left: 275px, top: 220px, contents: "plus", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph18 = asset {left: 458px, top: 218px, width: 20px, height: 20px, contents: svgsettings, fill: theme.colors.ink},
+  label19 = text {left: 489px, top: 220px, contents: "settings", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph20 = asset {left: 30px, top: 278px, width: 20px, height: 20px, contents: svgchecklist, fill: theme.colors.ink},
+  label21 = text {left: 61px, top: 280px, contents: "checklist", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph22 = asset {left: 244px, top: 278px, width: 20px, height: 20px, contents: svgsearch, fill: theme.colors.ink},
+  label23 = text {left: 275px, top: 280px, contents: "search", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph24 = asset {left: 458px, top: 278px, width: 20px, height: 20px, contents: svgarrowleft, fill: theme.colors.ink},
+  label25 = text {left: 489px, top: 280px, contents: "arrow-left", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph26 = asset {left: 30px, top: 338px, width: 20px, height: 20px, contents: svgarrowright, fill: theme.colors.ink},
+  label27 = text {left: 61px, top: 340px, contents: "arrow-right", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph28 = asset {left: 244px, top: 338px, width: 20px, height: 20px, contents: svgmicrophone, fill: theme.colors.ink},
+  label29 = text {left: 275px, top: 340px, contents: "microphone", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph30 = asset {left: 458px, top: 338px, width: 20px, height: 20px, contents: svguploadminimalistic, fill: theme.colors.ink},
+  label31 = text {left: 489px, top: 340px, contents: "upload-minimalistic", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph32 = asset {left: 30px, top: 398px, width: 20px, height: 20px, contents: svgsplitcolumns, fill: theme.colors.ink},
+  label33 = text {left: 61px, top: 400px, contents: "split-columns", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph34 = asset {left: 244px, top: 398px, width: 20px, height: 20px, contents: svggitbranch, fill: theme.colors.ink},
+  label35 = text {left: 275px, top: 400px, contents: "git-branch", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph36 = asset {left: 458px, top: 398px, width: 20px, height: 20px, contents: svgaccessfull, fill: theme.colors.ink},
+  label37 = text {left: 489px, top: 400px, contents: "access-full", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph38 = asset {left: 30px, top: 458px, width: 20px, height: 20px, contents: svgcursor, fill: theme.colors.ink},
+  label39 = text {left: 61px, top: 460px, contents: "cursor", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph40 = asset {left: 244px, top: 458px, width: 20px, height: 20px, contents: svgterminal, fill: theme.colors.ink},
+  label41 = text {left: 275px, top: 460px, contents: "terminal", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph42 = asset {left: 458px, top: 458px, width: 20px, height: 20px, contents: svgtuning, fill: theme.colors.ink},
+  label43 = text {left: 489px, top: 460px, contents: "tuning", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph44 = asset {left: 30px, top: 518px, width: 20px, height: 20px, contents: svgdownload, fill: theme.colors.ink},
+  label45 = text {left: 61px, top: 520px, contents: "download", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph46 = asset {left: 244px, top: 518px, width: 20px, height: 20px, contents: svgexpandarrows, fill: theme.colors.ink},
+  label47 = text {left: 275px, top: 520px, contents: "expand-arrows", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph48 = asset {left: 458px, top: 518px, width: 20px, height: 20px, contents: svglaptop, fill: theme.colors.ink},
+  label49 = text {left: 489px, top: 520px, contents: "laptop", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted}
+}
+
+

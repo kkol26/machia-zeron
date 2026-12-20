@@ -638,6 +638,7 @@ impl Runner {
             "session/tokenUsage" if self.active.is_some() => {
                 let usage = &params["usage"];
                 self.emit(AgentEvent::Usage {
+                    cached_input_tokens: None,
                     input_tokens: params["promptTokens"]
                         .as_u64()
                         .or_else(|| usage["inputTokens"].as_u64())
@@ -650,6 +651,7 @@ impl Runner {
                 self.emit(AgentEvent::ContextUsage {
                     tokens: params["usedTokens"].as_u64(),
                     window: params["windowTokens"].as_u64(),
+                    last_call: None,
                 })
                 .await?;
             }

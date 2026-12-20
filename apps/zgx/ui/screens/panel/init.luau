@@ -289,6 +289,11 @@ local function set_panel(on: boolean)
 	end
 end
 
+function M.open_artifact(chat: string, artifact: state.Artifact)
+	state.open_artifact(`chat:{chat}`, artifact)
+	set_panel(true)
+end
+
 function M.open_taskboard(chat: string, project_id: string)
 	local key = `chat:{chat}`
 	for _, tab in state.of(key).tabs do
@@ -300,6 +305,27 @@ function M.open_taskboard(chat: string, project_id: string)
 	end
 	state.open(key, "taskboard", { project = project_id })
 	set_panel(true)
+end
+
+function M.open_chat_tasks(chat: string, project_id: string, task_id: string?, scope: string?)
+	local key = scope or `chat:{chat}`
+	local tab_id: string? = nil
+	for _, tab in state.of(key).tabs do
+		if tab.kind == "chat_tasks" then
+			tab_id = tab.id
+			state.activate(key, tab.id)
+			break
+		end
+	end
+	if not tab_id then
+		tab_id = state.open(key, "chat_tasks", { chat = chat, project = project_id })
+	end
+	if task_id and tab_id then
+		ui.state(`chat-tasks-selected-{tab_id}`, nil :: string?):set(task_id)
+	end
+	if not scope then
+		set_panel(true)
+	end
 end
 
 -- ⌘E / ⌘J (the shipping app's: Files, the terminal): the panel showing a tab
@@ -672,10 +698,20 @@ function M.tool_choices(chat: string?, reveal: () -> (), key: string?, workspace
 		}
 	end
 	return {
+		{ value = "chat-tasks", label = "Tasks", icon = "checklist", disabled = embedded == true or not chat or not project,
+			run = function()
+				if chat and project then M.open_chat_tasks(chat, project.id) end
+			end },
 		{ value = "side-chat", label = "Side chat", icon = "side-chat", disabled = chat == nil, run = function()
 			reveal()
 			require("@app/screens/chat/lanes").new_side_chat(chat, nil, if embedded then k else nil)
 		end },
+		{ value = "chat-summary", label = ui.t("panel.empty.summary"):get(), icon = "document", disabled = chat == nil,
+			run = function()
+				if not chat then return end
+				reveal()
+				state.open_summary(k, chat)
+			end },
 		{ value = "browser", label = "Browser", icon = "global", run = function() open("browser") end },
 		{ value = "terminal", label = "Terminal", icon = "terminal", hint = "Ctrl+J", run = function() open("terminal") end },
 		{ value = "files", label = "Files", icon = "folder", run = function() open("files") end },
@@ -687,8 +723,8 @@ end
 
 -- A lane (a side chat, a subagent) as a tab of `session`'s panel: the one
 -- already showing it, else a new one, and the panel open.
-function M.open_lane_tab(session: string, lane: { kind: string, id: string, title: string, data: any? })
-	local k = state.key(session, nil)
+function M.open_lane_tab(session: string, lane: { kind: string, id: string, title: string, data: any? }, scope: string?)
+	local k = scope or state.key(session, nil)
 	if not k then
 		return
 	end
@@ -704,7 +740,7 @@ function M.open_lane_tab(session: string, lane: { kind: string, id: string, titl
 		state.open(k, lane.kind :: any, { chat = lane.id, title = lane.title, data = lane.data })
 	end
 	local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
-	if set_files then
+	if set_files and not scope then
 		set_files(true)
 	end
 end
@@ -1140,7 +1176,7 @@ M.Panel = ui.component(function(props: Props): Node
 					end
 					return ui.image { src = path, w = 14, h = 14, fit = "contain", rounded = "$radius.sm" }
 				end)
-			elseif tab.kind == "plugin" or tab.kind == "taskboard" or tab.kind == "custom" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
+			elseif tab.kind == "plugin" or tab.kind == "taskboard" or tab.kind == "chat_tasks" or tab.kind == "chat_summary" or tab.kind == "artifact" or tab.kind == "custom" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
 			elseif (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then Icon { name = Lanes.icon(tab) :: any, size = 14 }
 			else ui.presence(function(): string
 				-- (A file tab's file by its name; none yet, "": by the file,
@@ -1632,6 +1668,19 @@ M.Panel = ui.component(function(props: Props): Node
 			state.open(k, kind)
 		end
 	end
+	local function in_pane(k: string, target: string, run: () -> ())
+		if target == MAIN then
+			run()
+			return
+		end
+		local previous = state.of(k).active
+		run()
+		local chosen = state.of(k).active
+		if chosen then
+			assign(target, chosen)
+			state.activate(k, if previous == chosen then nil else previous, false)
+		end
+	end
 	local function empty_page(k: string, visible: () -> boolean, pane_id: string?): Node
 		if not Home then
 			return ds.EmptyState {
@@ -1643,18 +1692,8 @@ M.Panel = ui.component(function(props: Props): Node
 			}
 		end
 		local target = pane_id or MAIN
-		local function in_pane(run: () -> ())
-			if target == MAIN then
-				run()
-				return
-			end
-			local previous = state.of(k).active
-			run()
-			local chosen = state.of(k).active
-			if chosen then
-				assign(target, chosen)
-				state.activate(k, if previous == chosen then nil else previous, false)
-			end
+		local function show_here(run: () -> ())
+			in_pane(k, target, run)
 		end
 		local sid = if host then (read(session) or {}).id elseif string.sub(k, 1, 5) == "chat:" then string.sub(k, 6) else nil
 		return Home.Page {
@@ -1668,25 +1707,28 @@ M.Panel = ui.component(function(props: Props): Node
 			-- (Under the card's edge and its strip.)
 			above = BAND_H + CARD_EDGE,
 			open_kind = function(kind: string)
-				in_pane(function()
+				show_here(function()
 					open_kind(kind :: state.Kind)
 				end)
 			end,
+			open_summary = if sid then function()
+				show_here(function() state.open_summary(k, sid) end)
+			end else nil,
 			open_plugin_tab = function(session_id: string, tab: { [string]: any })
-				in_pane(function()
+				show_here(function()
 					M.open_plugin_tab(session_id, tab, if host then k else nil)
 				end)
 			end,
 			-- A run action: a terminal tab of its own, titled by it, opening
 			-- its terminal as it shows (screens/panel/terminal).
 			open_action = function(title: string, run: { [string]: any })
-				in_pane(function()
+				show_here(function()
 					state.open(k, "terminal", { title = title, run = run })
 				end)
 			end,
 			new_side_chat = if lanes_card
 				then function(session_id: string, at: { project: string?, device: string? }?)
-					in_pane(function()
+					show_here(function()
 						lanes_card.new_side_chat(session_id, at, if host then k else nil)
 					end)
 				end
@@ -1696,20 +1738,20 @@ M.Panel = ui.component(function(props: Props): Node
 			subagents = if lanes_card then lanes_card.subagents else nil,
 			open_side = if lanes_card
 				then function(session_id: string, child: any)
-					in_pane(function()
+					show_here(function()
 						lanes_card.open(session_id, { kind = "side_chat", id = child.id, title = child.title })
 					end)
 				end
 				else nil,
 			open_subagent = if lanes_card
 				then function(session_id: string, sub: any)
-					in_pane(function()
+					show_here(function()
 						lanes_card.open_subagent(session_id, sub)
 					end)
 				end
 				else nil,
 			open_url = function(session_id: string, url: string)
-				in_pane(function()
+				show_here(function()
 					M.open_url(session_id, url)
 				end)
 			end,
@@ -1719,7 +1761,7 @@ M.Panel = ui.component(function(props: Props): Node
 	-- A tab's body: its kind's view, keyed by the tab (a real swap: another
 	-- tab is another view; each keeps its state outside, so coming back
 	-- finds it as it was).
-	local function body(k: string, tab: Tab): Node
+	local function body(k: string, tab: Tab, pane_id: string): Node
 		if tab.kind == "custom" and host and host.draw then
 			return host.draw(tab)
 		end
@@ -1728,6 +1770,36 @@ M.Panel = ui.component(function(props: Props): Node
 				return key:get() == k and shell_view.destination:get() == "home"
 					and (not props.visible or props.visible())
 			end)
+		end
+		if tab.kind == "chat_tasks" and tab.chat and tab.project then
+			return require("@app/screens/shell/tasks").ChatTasks(tab.id, tab.chat, tab.project, function()
+				return key:get() == k and (not props.visible or props.visible())
+			end)
+		end
+		if tab.kind == "chat_summary" and tab.chat then
+			local chat = tab.chat
+			return require("@app/screens/shell/workspace_summary")(chat, function() end, nil, nil, {
+				open_changes = function()
+					in_pane(k, pane_id, function()
+						M.open_plugin_tab(chat, { plugin = "git", kind = "git-changes", title = "Changes", icon = "file-diff",
+							data = { session = chat } }, if host then k else nil)
+					end)
+				end,
+				open_lane = function(lane: any)
+					in_pane(k, pane_id, function() M.open_lane_tab(chat, lane, if host then k else nil) end)
+				end,
+				open_artifact = function(item: state.Artifact)
+					in_pane(k, pane_id, function() state.open_artifact(k, item) end)
+				end,
+				open_task = function(project_id: string, task_id: string)
+					in_pane(k, pane_id, function()
+						M.open_chat_tasks(chat, project_id, task_id, if host then k else nil)
+					end)
+				end,
+			})
+		end
+		if tab.kind == "artifact" and tab.artifact then
+			return require("@app/screens/shell/library").Preview(tab.artifact, tab.title or tab.artifact)
 		end
 		if (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then
 			return Lanes.Tab { tab = tab }
@@ -1874,7 +1946,7 @@ M.Panel = ui.component(function(props: Props): Node
 		if not tab then
 			return empty_page(k, function() return showing() and not chat_selected() end)
 		end
-		local ok, built = pcall(body, k, tab)
+		local ok, built = pcall(body, k, tab, MAIN)
 		if ok then
 			return built
 		end
@@ -2079,7 +2151,7 @@ M.Panel = ui.component(function(props: Props): Node
 				end
 				local k, tab = key:peek(), selected()
 				if k and tab then
-					return body(k, tab)
+					return body(k, tab, id)
 				end
 				if k then
 					return empty_page(k, function()

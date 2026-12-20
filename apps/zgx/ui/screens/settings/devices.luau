@@ -24,6 +24,8 @@ local sessions = require("@account/sessions")
 local search = require("@app/screens/settings/search")
 local rename = require("@app/screens/settings/rename_row")
 local workspace_view = require("@app/screens/shell/view")
+local add_remote_device = require("@app/screens/shell/add_remote_device")
+local add_remote_open = ui.state("settings_add_remote_device_open", false)
 
 local M = {}
 
@@ -369,6 +371,11 @@ function M.view(): Node
 			search.anchor(
 				"devices",
 				ds.Settings.Section {
+					ds.Button {
+						id = "settings-add-remote-device",
+						on_click = function() add_remote_open:set(true) end,
+						"Add a remote machine",
+					},
 					ui.show(function(): boolean
 						return workspace_view.settings_context:get() == "hosts"
 					end, ds.Callout {
@@ -414,6 +421,7 @@ function M.view(): Node
 				}
 			),
 		},
+		add_remote_device.Dialog(add_remote_open),
 		ds.Dialog {
 			open = removing_open,
 			title = (function(): string

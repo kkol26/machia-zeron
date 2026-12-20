@@ -1,6 +1,6 @@
 -- Interactive project tools inside the Home sidebar: Tasks, Model settings,
 -- Documents, Workflows, Commands, Sources, Pull requests, and project-scoped
--- Archived chats & Usage dialogs.
+-- archived chats.
 
 local ds = require("@ds")
 local locale = require("@ds/locale")
@@ -179,6 +179,35 @@ function M.project_section(id: string, heading_key: string, actions: { Node }?, 
 	}
 end
 
+local tool_settings = require("@app/screens/settings/project_tool_page")
+
+local function tool_page(
+	query: State<string>?, id: string, title: string, actions: { Node }, body: Node,
+	description: string, search_label: string, search_id: string?
+): Node
+	if not query then
+		return M.project_section(id, title, actions, body)
+	end
+	return tool_settings.view(id, title, description, search_label, query, actions, body, search_id)
+end
+
+local function tool_action(settings: boolean?, primary: boolean, props: {
+	id: string, icon: any, label: Message, disabled: () -> boolean, on_click: () -> (),
+}): Node
+	if settings then
+		return ds.Button {
+			id = props.id, size = "sm", tone = if primary then "primary" else "secondary",
+			disabled = props.disabled, on_click = props.on_click,
+			ds.Icon { name = if primary then "plus" else props.icon, size = 14 },
+			ui.text { props.label },
+		}
+	end
+	return ds.IconButton {
+		id = props.id, icon = props.icon, label = props.label, size = "sm", tone = "quiet",
+		disabled = props.disabled, on_click = props.on_click,
+	}
+end
+
 function M.project_nav_row(id: string, icon: any, label: any, on_click: () -> ()): Node
 	return ui.button {
 		id = id,
@@ -196,7 +225,7 @@ function M.project_nav_row(id: string, icon: any, label: any, on_click: () -> ()
 		cursor = "pointer",
 		hover = { bg = "$hover", color = "$text.primary" },
 		on_click = on_click,
-		ds.Icon { name = icon, size = 14 },
+		if type(icon) == "string" then ds.Icon { name = icon, size = 14 } else icon,
 		ui.text { label, grow = 1, min_w = 0, text_size = "$font.size.sm", line_height = "$font.line.sm", align = "left" },
 	}
 end
@@ -372,7 +401,10 @@ end
 
 type SectionedItem = { id: string, name: string, node: Node }
 
-local function render_sectioned_items(project_id: string, kind: string, items: { SectionedItem }, candidates: { SectionCandidate }): Node
+local function render_sectioned_items(
+	project_id: string, kind: string, items: { SectionedItem }, candidates: { SectionCandidate },
+	settings: boolean?, filtering: boolean
+): Node
 	local sections = get_sections(project_id, kind)
 	local assigned: { [string]: boolean } = {}
 	local groups: { Node } = {}
@@ -384,6 +416,21 @@ local function render_sectioned_items(project_id: string, kind: string, items: {
 				assigned[item.id] = true
 				table.insert(sec_rows, item.node)
 			end
+		end
+		if settings then
+			if filtering and #sec_rows == 0 then continue end
+			table.insert(groups, ds.Settings.Section {
+				title = sec.name,
+				trail = ds.IconButton {
+					icon = "settings",
+					label = ui.t("shell.workspace.edit_section"),
+					size = "sm",
+					tone = "quiet",
+					on_click = function() open_section_dialog(project_id, kind, sec, candidates) end,
+				},
+				if #sec_rows > 0 then ds.Settings.Group { table.unpack(sec_rows) } else nil,
+			})
+			continue
 		end
 		table.insert(groups, ui.column {
 			id = `project-resource-section-{sec.id}`,
@@ -409,15 +456,55 @@ local function render_sectioned_items(project_id: string, kind: string, items: {
 			ui.column { w_full = true, pl = "$space.2", gap = "$space.1", sec_rows },
 		})
 	end
+	local unassigned: { Node } = {}
 	for _, item in items do
 		if not assigned[item.id] then
-			table.insert(groups, item.node)
+			table.insert(unassigned, item.node)
 		end
+	end
+	if settings then
+		return ui.column {
+			w_full = true, gap = "$space.4",
+			if #unassigned > 0 then ds.Settings.Group { table.unpack(unassigned) } else nil,
+			table.unpack(groups),
+		}
+	end
+	for _, row in unassigned do
+		table.insert(groups, row)
 	end
 	return ui.column { w_full = true, gap = "$space.1", groups }
 end
 
-local function editable_item_row(row_id: string, icon: any, label: string, on_open: () -> (), edit_label: any, on_edit: () -> ()): Node
+local function tool_link(settings: boolean?, id: string, icon: any, label: any, on_click: () -> ()): Node
+	if settings then
+		return ui.div {
+			id = id, w_full = true,
+			ds.Settings.Row { label = label, icon = icon, on_click = on_click },
+		}
+	end
+	return M.project_nav_row(id, icon, label, on_click)
+end
+
+local function editable_item_row(settings: boolean?, row_id: string, icon: any, label: string, on_open: () -> (), edit_label: any, on_edit: () -> ()): Node
+	if settings then
+		return ui.div {
+			id = row_id, w_full = true,
+			ds.Settings.Row {
+				label = label, icon = icon,
+				control = ui.row {
+					gap = "$space.1",
+					ds.IconButton {
+						id = `{row_id}-open`, icon = "arrow-up-right", label = label,
+						size = "sm", tone = "quiet", on_click = on_open,
+					},
+					ds.Button {
+						id = `{row_id}-edit`, label = edit_label, size = "sm", tone = "secondary", on_click = on_edit,
+						ui.text { ui.t("common.edit") },
+					},
+				},
+			},
+		}
+	end
 	return ui.row {
 		id = row_id,
 		w_full = true,
@@ -562,60 +649,55 @@ local function save_doc_folder_dialog()
 	doc_folder_open:set(false)
 end
 
-function M.documents_view(): Node
-	local actions: { Node } = {
-		ds.IconButton {
-			id = "project-documents-new-file",
-			icon = "document-add",
-			label = ui.t("shell.workspace.new_document"),
-			size = "sm",
-			tone = "quiet",
-			disabled = function(): boolean
-				return workspace_project() == nil
-			end,
-			on_click = function()
-				local p = workspace_project()
-				if p then
-					open_doc_dialog(p.id, nil, docs_folder:peek()[p.id])
-				end
-			end,
-		},
-		ds.IconButton {
-			id = "project-documents-new-folder",
-			icon = "folder-with-files",
-			label = ui.t("shell.workspace.new_folder"),
-			size = "sm",
-			tone = "quiet",
-			disabled = function(): boolean
-				return workspace_project() == nil
-			end,
-			on_click = function()
-				local p = workspace_project()
-				if p then
-					open_doc_folder_dialog(p.id)
-				end
-			end,
-		},
-		ds.IconButton {
-			id = "project-documents-search",
-			icon = "search",
-			label = ui.t("shell.workspace.search_files"),
-			size = "sm",
-			tone = "quiet",
-			lit = docs_search_open,
-			disabled = function(): boolean
-				return workspace_project() == nil
-			end,
-			on_click = function()
-				local next_open = not docs_search_open:peek()
-				docs_search_open:set(next_open)
-				if not next_open then
-					docs_search_query:set("")
-				end
-			end,
-		},
-	}
-	return M.project_section("project-view-documents", "shell.workspace.documents", actions,
+function M.documents_view(settings: boolean?): Node
+	local query = if settings then ui.use_state("") else docs_search_query
+	local folder = tool_action(settings, false, {
+		id = "project-documents-new-folder",
+		icon = "folder-with-files",
+		label = ui.t("shell.workspace.new_folder"),
+		disabled = function(): boolean
+			return workspace_project() == nil
+		end,
+		on_click = function()
+			local p = workspace_project()
+			if p then
+				open_doc_folder_dialog(p.id)
+			end
+		end,
+	})
+	local legacy_search = if not settings then ds.IconButton {
+		id = "project-documents-search",
+		icon = "search",
+		label = ui.t("shell.workspace.search_files"),
+		lit = docs_search_open,
+		size = "sm", tone = "quiet",
+		disabled = function(): boolean
+			return workspace_project() == nil
+		end,
+		on_click = function()
+			local next_open = not docs_search_open:peek()
+			docs_search_open:set(next_open)
+			if not next_open then
+				docs_search_query:set("")
+			end
+		end,
+	} else nil
+	local create = tool_action(settings, true, {
+		id = "project-documents-new-file",
+		icon = "document-add",
+		label = ui.t("shell.workspace.new_document"),
+		disabled = function(): boolean
+			return workspace_project() == nil
+		end,
+		on_click = function()
+			local p = workspace_project()
+			if p then
+				open_doc_dialog(p.id, nil, docs_folder:peek()[p.id])
+			end
+		end,
+	})
+	local actions = if legacy_search then { folder, legacy_search, create } else { folder, create }
+	return tool_page(if settings then query else nil, "project-view-documents", "shell.workspace.documents", actions,
 		ui.presence(function(): string
 			local p = workspace_project()
 			return if p then p.id else ""
@@ -628,7 +710,7 @@ function M.documents_view(): Node
 				grow = 1,
 				min_h = 0,
 				gap = "$space.1",
-				ui.show(docs_search_open, ui.div {
+				if not settings then ui.show(docs_search_open, ui.div {
 					w_full = true,
 					px = "$space.1",
 					ds.TextField {
@@ -640,13 +722,13 @@ function M.documents_view(): Node
 						escape_clears = true,
 						w_full = true,
 					},
-				}),
+				}) else nil,
 				ui.presence(function(): string
 					local cur_folder = docs_folder:get()[pid] or ""
 					local st = docs_store:get()[pid]
 					local folders = if st and st.folders then st.folders else {}
 					local docs = if st and st.docs then st.docs else {}
-					local parts = { cur_folder, trim(docs_search_query:get()), tostring(#folders), tostring(#docs) }
+					local parts = { cur_folder, tool_settings.query(query), tostring(#folders), tostring(#docs) }
 					for _, f in folders do
 						table.insert(parts, `f:{f.id}:{f.name}`)
 					end
@@ -657,7 +739,7 @@ function M.documents_view(): Node
 				end, function(): Node
 					local cur_folder = docs_folder:peek()[pid] or ""
 					local st = docs_state_peek(pid)
-					local q = string.lower(trim(docs_search_query:peek()))
+					local q = tool_settings.query(query)
 					local folders_out: { ProjectDocFolder } = {}
 					local docs_out: { ProjectDocument } = {}
 					if cur_folder == "" then
@@ -682,39 +764,44 @@ function M.documents_view(): Node
 					table.sort(docs_out, function(a: ProjectDocument, b: ProjectDocument): boolean
 						return a.title < b.title
 					end)
+					if settings and q ~= "" and #folders_out == 0 and #docs_out == 0 then
+						return tool_settings.empty_search()
+					end
 					if cur_folder == "" and #folders_out == 0 and #docs_out == 0 then
 						return ds.EmptyState {
 							icon = if q ~= "" then "search" else "document",
 							size = "sm",
-							fill = true,
+							fill = not settings,
 							title = ui.t("shell.workspace.documents_empty"),
 						}
 					end
 					local rows: { Node } = {}
 					if cur_folder ~= "" then
-						table.insert(rows, M.project_nav_row("project-doc-up", "folder", "..", function()
+						table.insert(rows, tool_link(settings, "project-doc-up", "folder", "..", function()
 							docs_folder:set_key(pid, "")
 						end))
 					end
 					for _, f in folders_out do
 						local folder_item = f
-						table.insert(rows, M.project_nav_row(`project-doc-folder-{folder_item.id}`, "folder", folder_item.name, function()
+						table.insert(rows, tool_link(settings, `project-doc-folder-{folder_item.id}`, "folder", folder_item.name, function()
 							docs_folder:set_key(pid, folder_item.id)
 						end))
 					end
 					for _, d in docs_out do
 						local doc_item = d
-						table.insert(rows, M.project_nav_row(`project-doc-{doc_item.id}`, "document", doc_item.title, function()
+						table.insert(rows, tool_link(settings, `project-doc-{doc_item.id}`, "document", doc_item.title, function()
 							open_doc_dialog(pid, doc_item, doc_item.folder_id)
 						end))
 					end
+					if settings then return ds.Settings.Group { table.unpack(rows) } end
 					return ProjectScroll {
 						gap = "$space.1",
 						rows,
 					}
 				end, { w_full = true, grow = 1, min_h = 0 }),
 			}
-		end, { w_full = true, grow = 1, min_h = 0 })
+		end, { w_full = true, grow = 1, min_h = 0 }),
+		"shell.workspace.project_documents_description", "shell.workspace.tool_search_documents", "project-documents-search"
 	)
 end
 
@@ -781,7 +868,8 @@ local function delete_workflow_dialog()
 	wf_open:set(false)
 end
 
-function M.workflows_view(): Node
+function M.workflows_view(settings: boolean?): Node
+	local query = if settings then ui.use_state("") else nil
 	local function candidates(): { SectionCandidate }
 		local p = workspace_project()
 		if not p then
@@ -794,12 +882,10 @@ function M.workflows_view(): Node
 		return out
 	end
 	local actions: { Node } = {
-		ds.IconButton {
+		tool_action(settings, false, {
 			id = "project-workflows-add-section",
 			icon = "folder-with-files",
 			label = ui.t("shell.workspace.create_section"),
-			size = "sm",
-			tone = "quiet",
 			disabled = function(): boolean
 				return workspace_project() == nil
 			end,
@@ -809,13 +895,11 @@ function M.workflows_view(): Node
 					open_section_dialog(p.id, "workflows", nil, candidates())
 				end
 			end,
-		},
-		ds.IconButton {
+		}),
+		tool_action(settings, true, {
 			id = "project-workflows-add",
 			icon = "plus",
 			label = ui.t("shell.workspace.add_workflow"),
-			size = "sm",
-			tone = "quiet",
 			disabled = function(): boolean
 				return workspace_project() == nil
 			end,
@@ -825,9 +909,9 @@ function M.workflows_view(): Node
 					open_workflow_dialog(p.id, nil)
 				end
 			end,
-		},
+		}),
 	}
-	return M.project_section("project-view-workflows", "shell.workspace.workflows", actions,
+	return tool_page(query, "project-view-workflows", "shell.workspace.workflows", actions,
 		ui.presence(function(): string
 			local p = workspace_project()
 			return if p then p.id else ""
@@ -838,7 +922,7 @@ function M.workflows_view(): Node
 			return ui.presence(function(): string
 				local list = workflows_store:get()[pid] or {}
 				local secs = get_sections(pid, "workflows")
-				local parts = { tostring(#list), tostring(#secs) }
+				local parts = { tostring(#list), tostring(#secs), tool_settings.query(query) }
 				for _, w in list do
 					table.insert(parts, w.id .. ":" .. w.name)
 				end
@@ -848,11 +932,13 @@ function M.workflows_view(): Node
 				return table.concat(parts, "|")
 			end, function(): Node
 				local list = workflows_store:peek()[pid] or {}
+				local search = tool_settings.query(query)
+				if search ~= "" and #list == 0 then return tool_settings.empty_search() end
 				if #list == 0 then
 					return ds.EmptyState {
 						icon = "action-play",
 						size = "sm",
-						fill = true,
+						fill = not settings,
 						title = ui.t("shell.workspace.workflows_empty"),
 					}
 				end
@@ -862,10 +948,11 @@ function M.workflows_view(): Node
 					local wf = w
 					local item_id = `resource:{wf.id}`
 					table.insert(cand, { id = item_id, name = wf.name })
+					if not tool_settings.matches(wf.name, search) then continue end
 					table.insert(items, {
 						id = item_id,
 						name = wf.name,
-						node = editable_item_row(`project-workflow-{wf.id}`, "action-play", wf.name, function()
+						node = editable_item_row(settings, `project-workflow-{wf.id}`, "action-play", wf.name, function()
 							route.new_chat(pid)
 							view.show_project_threads()
 							ui.after(0, function()
@@ -879,12 +966,16 @@ function M.workflows_view(): Node
 						end),
 					})
 				end
+				if search ~= "" and #items == 0 then return tool_settings.empty_search() end
+				local body = render_sectioned_items(pid, "workflows", items, cand, settings, search ~= "")
+				if settings then return body end
 				return ProjectScroll {
 					gap = "$space.1",
-					render_sectioned_items(pid, "workflows", items, cand),
+					body,
 				}
 			end, { w_full = true, grow = 1, min_h = 0 })
-		end, { w_full = true, grow = 1, min_h = 0 })
+		end, { w_full = true, grow = 1, min_h = 0 }),
+		"shell.workspace.project_workflows_description", "shell.workspace.tool_search_workflows"
 	)
 end
 
@@ -951,8 +1042,9 @@ local function delete_source_dialog()
 	src_open:set(false)
 end
 
-function M.sources_view(): Node
-	local function build_items(pid: string): ({ SectionedItem }, { SectionCandidate })
+function M.sources_view(settings: boolean?): Node
+	local query = if settings then ui.use_state("") else nil
+	local function build_items(pid: string, search: string): ({ SectionedItem }, { SectionCandidate })
 		local items: { SectionedItem } = {}
 		local cand: { SectionCandidate } = {}
 		local p = workspace_project()
@@ -961,22 +1053,25 @@ function M.sources_view(): Node
 			local url = repo_web_url(repo, nil)
 			local rid = `repository:{url}`
 			table.insert(cand, { id = rid, name = repo })
-			table.insert(items, {
-				id = rid,
-				name = repo,
-				node = M.project_nav_row("project-source-repository", "global", repo, function()
-					ui.invoke("open_url", url)
-				end),
-			})
+			if tool_settings.matches(repo .. " " .. url, search) then
+				table.insert(items, {
+					id = rid,
+					name = repo,
+					node = tool_link(settings, "project-source-repository", "global", repo, function()
+						ui.invoke("open_url", url)
+					end),
+				})
+			end
 		end
 		for _, s in (sources_store:peek()[pid] or {}) do
 			local src = s
 			local iid = `resource:{src.id}`
 			table.insert(cand, { id = iid, name = src.name })
+			if not tool_settings.matches(src.name .. " " .. src.url, search) then continue end
 			table.insert(items, {
 				id = iid,
 				name = src.name,
-				node = editable_item_row(`project-source-{src.id}`, "global", src.name, function()
+				node = editable_item_row(settings, `project-source-{src.id}`, "global", src.name, function()
 					ui.invoke("open_url", src.url)
 				end, ui.t("shell.workspace.edit_source"), function()
 					open_source_dialog(pid, src)
@@ -987,29 +1082,25 @@ function M.sources_view(): Node
 	end
 
 	local actions: { Node } = {
-		ds.IconButton {
+		tool_action(settings, false, {
 			id = "project-sources-add-section",
 			icon = "folder-with-files",
 			label = ui.t("shell.workspace.create_section"),
-			size = "sm",
-			tone = "quiet",
 			disabled = function(): boolean
 				return workspace_project() == nil
 			end,
 			on_click = function()
 				local p = workspace_project()
 				if p then
-					local _, cand = build_items(p.id)
+					local _, cand = build_items(p.id, "")
 					open_section_dialog(p.id, "sources", nil, cand)
 				end
 			end,
-		},
-		ds.IconButton {
+		}),
+		tool_action(settings, true, {
 			id = "project-sources-add",
 			icon = "plus",
 			label = ui.t("shell.workspace.add_source"),
-			size = "sm",
-			tone = "quiet",
 			disabled = function(): boolean
 				return workspace_project() == nil
 			end,
@@ -1019,9 +1110,9 @@ function M.sources_view(): Node
 					open_source_dialog(p.id, nil)
 				end
 			end,
-		},
+		}),
 	}
-	return M.project_section("project-view-sources", "shell.workspace.sources", actions,
+	return tool_page(query, "project-view-sources", "shell.workspace.sources", actions,
 		ui.presence(function(): string
 			local p = workspace_project()
 			return if p then p.id else ""
@@ -1033,30 +1124,35 @@ function M.sources_view(): Node
 				local list = sources_store:get()[pid] or {}
 				local secs = get_sections(pid, "sources")
 				local repo = project_repo(workspace_project()) or ""
-				local parts = { repo, tostring(#list), tostring(#secs) }
+				local parts = { repo, tostring(#list), tostring(#secs), tool_settings.query(query) }
 				for _, s in list do
-					table.insert(parts, s.id .. ":" .. s.name)
+					table.insert(parts, s.id .. ":" .. s.name .. ":" .. s.url)
 				end
 				for _, s in secs do
 					table.insert(parts, s.id .. ":" .. s.name .. ":" .. table.concat(s.item_ids, ","))
 				end
 				return table.concat(parts, "|")
 			end, function(): Node
-				local items, cand = build_items(pid)
+				local search = tool_settings.query(query)
+				local items, cand = build_items(pid, search)
+				if search ~= "" and #items == 0 then return tool_settings.empty_search() end
 				if #items == 0 then
 					return ds.EmptyState {
 						icon = "global",
 						size = "sm",
-						fill = true,
+						fill = not settings,
 						title = ui.t("shell.workspace.sources_empty"),
 					}
 				end
+				local body = render_sectioned_items(pid, "sources", items, cand, settings, search ~= "")
+				if settings then return body end
 				return ProjectScroll {
 					gap = "$space.1",
-					render_sectioned_items(pid, "sources", items, cand),
+					body,
 				}
 			end, { w_full = true, grow = 1, min_h = 0 })
-		end, { w_full = true, grow = 1, min_h = 0 })
+		end, { w_full = true, grow = 1, min_h = 0 }),
+		"shell.workspace.project_sources_description", "shell.workspace.tool_search_sources"
 	)
 end
 
@@ -1130,7 +1226,8 @@ local function delete_command_dialog()
 	cmd_open:set(false)
 end
 
-function M.commands_view(): Node
+function M.commands_view(settings: boolean?): Node
+	local query = if settings then ui.use_state("") else nil
 	local function command_candidates(pid: string): { SectionCandidate }
 		local entry = commands_cache:peek()[pid]
 		local list = if entry and entry.snapshot and type(entry.snapshot.actions) == "table" then entry.snapshot.actions else {}
@@ -1141,12 +1238,10 @@ function M.commands_view(): Node
 		return out
 	end
 	local actions: { Node } = {
-		ds.IconButton {
+		tool_action(settings, false, {
 			id = "project-commands-add-section",
 			icon = "folder-with-files",
 			label = ui.t("shell.workspace.create_section"),
-			size = "sm",
-			tone = "quiet",
 			disabled = function(): boolean
 				return workspace_project() == nil
 			end,
@@ -1156,13 +1251,11 @@ function M.commands_view(): Node
 					open_section_dialog(p.id, "commands", nil, command_candidates(p.id))
 				end
 			end,
-		},
-		ds.IconButton {
+		}),
+		tool_action(settings, true, {
 			id = "project-commands-add",
 			icon = "plus",
 			label = ui.t("shell.workspace.add_command"),
-			size = "sm",
-			tone = "quiet",
 			disabled = function(): boolean
 				return workspace_project() == nil
 			end,
@@ -1172,9 +1265,9 @@ function M.commands_view(): Node
 					open_command_dialog(p, nil)
 				end
 			end,
-		},
+		}),
 	}
-	return M.project_section("project-view-commands", "shell.workspace.commands", actions,
+	return tool_page(query, "project-view-commands", "shell.workspace.commands", actions,
 		ui.presence(function(): string
 			local p = workspace_project()
 			return if p then p.id else ""
@@ -1192,7 +1285,14 @@ function M.commands_view(): Node
 				local snap = if entry then entry.snapshot else nil
 				local list = if snap and type(snap.actions) == "table" then snap.actions else {}
 				local secs = get_sections(pid, "commands")
-				return `{st}|{tostring(#list)}|{tostring(#secs)}`
+				local parts = { st, tool_settings.query(query) }
+				for _, action in list do
+					table.insert(parts, `{action.id}:{action.name or ""}:{action.command or ""}:{tostring(action.runOnWorktreeCreate)}`)
+				end
+				for _, section in secs do
+					table.insert(parts, section.id .. ":" .. section.name .. ":" .. table.concat(section.item_ids, ","))
+				end
+				return table.concat(parts, "|")
 			end, function(): Node
 				local entry = commands_cache:peek()[pid]
 				if not entry or entry.state == "loading" then
@@ -1200,11 +1300,13 @@ function M.commands_view(): Node
 				end
 				local snap = entry.snapshot
 				local list = if snap and type(snap.actions) == "table" then snap.actions else {}
+				local search = tool_settings.query(query)
+				if search ~= "" and #list == 0 then return tool_settings.empty_search() end
 				if #list == 0 then
 					return ds.EmptyState {
 						icon = "terminal",
 						size = "sm",
-						fill = true,
+						fill = not settings,
 						title = ui.t("shell.workspace.commands_empty"),
 					}
 				end
@@ -1214,10 +1316,11 @@ function M.commands_view(): Node
 					local act = a
 					local label = if act.runOnWorktreeCreate then `{act.name} (setup)` else (act.name or act.id)
 					table.insert(cand, { id = act.id, name = label })
+					if not tool_settings.matches(label, search) then continue end
 					table.insert(items, {
 						id = act.id,
 						name = label,
-						node = editable_item_row(`project-command-{act.id}`, "terminal", label, function()
+						node = editable_item_row(settings, `project-command-{act.id}`, "terminal", label, function()
 							local proj = workspace_project()
 							if not proj then
 								return
@@ -1244,12 +1347,16 @@ function M.commands_view(): Node
 						end),
 					})
 				end
+				if search ~= "" and #items == 0 then return tool_settings.empty_search() end
+				local body = render_sectioned_items(pid, "commands", items, cand, settings, search ~= "")
+				if settings then return body end
 				return ProjectScroll {
 					gap = "$space.1",
-					render_sectioned_items(pid, "commands", items, cand),
+					body,
 				}
 			end, { w_full = true, grow = 1, min_h = 0 })
-		end, { w_full = true, grow = 1, min_h = 0 })
+		end, { w_full = true, grow = 1, min_h = 0 }),
+		"shell.workspace.project_commands_description", "shell.workspace.tool_search_commands"
 	)
 end
 
@@ -2866,7 +2973,7 @@ local function rule_row(opts: {
 		gap = "$space.2",
 		p = "$space.2",
 		rounded = "$radius.md",
-		bg = "$surface.sunken",
+		bg = "$surface.base",
 		border = 1,
 		border_color = "$border.subtle",
 		ui.column {
@@ -3237,7 +3344,8 @@ function M.tasks_view(): Node
 					local rows: { Node } = {}
 					for _, m in matches do
 						local item = m
-						table.insert(rows, M.project_nav_row(`project-task-row-{item.id}`, "checklist", item.title, function()
+						local state: ds.TaskStatusState = if item.status == "not_started" then "idle" else item.status
+						table.insert(rows, M.project_nav_row(`project-task-row-{item.id}`, ds.TaskStatusIcon { state = state, size = 14 }, item.title, function()
 							open_task_dialog(pid, item)
 						end))
 					end
@@ -3260,227 +3368,114 @@ end
 -- ---------------------------------------------------------------------------
 -- Project Pull Requests
 -- ---------------------------------------------------------------------------
-function M.project_pull_requests_view(): Node
-	return M.project_section("project-view-pull-requests", "shell.workspace.pull_requests", nil,
-		ui.presence(function(): string
-			local p = workspace_project()
-			if not p then
-				return "no-project"
-			end
-			return if project_repo(p) then "repository" else "no-repository"
-		end, function(kind: string): Node
-			if kind == "no-project" then
-				return M.choose_project_empty("pull-request")
-			elseif kind == "no-repository" then
-				return ds.EmptyState {
-					icon = "pull-request",
-					size = "sm",
-					fill = true,
-					title = ui.t("shell.workspace.project_pr_no_repository"),
-					body = ui.t("shell.workspace.project_pr_no_repository_body"),
-				}
-			end
-			return ui.column {
-				w_full = true,
-				grow = 1,
-				min_h = 0,
-				px = "$space.1",
-				py = "$space.1",
-				gap = "$space.2",
-				if has_github_pulls_page()
-					then M.project_nav_row("project-pr-open-board", "pull-request", locale.t("shell.workspace.browse_pull_requests"), function()
-						open_github_pulls(workspace_project())
-					end)
-					else nil,
-				M.project_nav_row("project-pr-open-github", "arrow-up-right", locale.t("shell.workspace.open_on_github"), function()
-					local repo = project_repo(workspace_project())
-					if repo then
-						ui.invoke("open_url", repo_web_url(repo, "/pulls"))
-					end
-				end),
+function M.project_pull_requests_view(settings: boolean?): Node
+	local body = ui.presence(function(): string
+		local p = workspace_project()
+		if not p then
+			return "no-project"
+		end
+		return if project_repo(p) then "repository" else "no-repository"
+	end, function(kind: string): Node
+		if kind == "no-project" then
+			return M.choose_project_empty("pull-request")
+		elseif kind == "no-repository" then
+			return ds.EmptyState {
+				icon = "pull-request",
+				size = "sm",
+				fill = true,
+				title = ui.t("shell.workspace.project_pr_no_repository"),
+				body = ui.t("shell.workspace.project_pr_no_repository_body"),
 			}
-		end, { w_full = true, grow = 1, min_h = 0 })
-	)
+		end
+		local rows: { Node } = {}
+		if has_github_pulls_page() then
+			table.insert(rows, tool_link(settings, "project-pr-open-board", "pull-request", ui.t("shell.workspace.browse_pull_requests"), function()
+				open_github_pulls(workspace_project())
+			end))
+		end
+		table.insert(rows, tool_link(settings, "project-pr-open-github", "arrow-up-right", ui.t("shell.workspace.open_on_github"), function()
+			local repo = project_repo(workspace_project())
+			if repo then
+				ui.invoke("open_url", repo_web_url(repo, "/pulls"))
+			end
+		end))
+		return if settings then ds.Settings.Group { table.unpack(rows) } else ui.column {
+			w_full = true, grow = 1, min_h = 0, px = "$space.1", py = "$space.1", gap = "$space.2",
+			table.unpack(rows),
+		}
+	end, { w_full = true, grow = 1, min_h = 0 })
+	return if settings then body else M.project_section("project-view-pull-requests", "shell.workspace.pull_requests", nil, body)
 end
 
--- ---------------------------------------------------------------------------
--- Project-scoped Archived chats & Usage dialogs (never opens global settings)
--- ---------------------------------------------------------------------------
-local arch_open = ui.state("shell_proj_arch_open", false)
-local arch_project = ui.state("shell_proj_arch_project", "")
-local arch_query = ui.state("shell_proj_arch_query", "")
-local usage_open = ui.state("shell_proj_usage_open", false)
-local usage_project = ui.state("shell_proj_usage_project", "")
-
-function M.open_project_archived(project_id: string)
-	arch_project:set(project_id)
-	arch_query:set("")
-	arch_open:set(true)
+function M.archived_view(project_id: string): Node
+	local query = ui.use_state("")
+	local matches = ui.computed(function(): { sessions.Chat }
+		local selected: { sessions.Chat } = {}
+		local search = string.lower(trim(query:get()))
+		for _, chat in sessions.now:get().archived or {} do
+			local title = if chat.title ~= "" then chat.title else locale.s("settings.archived.untitled")
+			if chat.project == project_id and string.find(string.lower(title), search, 1, true) then
+				table.insert(selected, chat)
+			end
+		end
+		return selected
+	end)
+	return ds.Settings.Page {
+		title = ui.t("shell.workspace.archived_chats"),
+		description = ui.t("shell.workspace.project_archived_description"),
+		trail_top = true,
+		trail = ds.TextField {
+			value = query,
+			name = ui.t("settings.archived.search"),
+			placeholder = ui.t("settings.archived.search"),
+			clearable = true,
+			w = 200,
+		},
+		ds.Settings.Section {
+			title = ui.t("shell.workspace.project_archived_section"),
+			ui.show(function() return #matches:get() == 0 end, ds.EmptyState {
+				icon = "archive-minimalistic",
+				size = "sm",
+				title = function()
+					return locale.s(if trim(query:get()) == "" then "shell.workspace.project_archived_empty" else "settings.archived.none_match", { q = query:get() })
+				end,
+			}),
+			ds.Settings.Each(matches, function(chat: sessions.Chat, _, row: State<sessions.Chat>): Node
+				return ui.div {
+					id = `project-archived-row-{chat.id}`,
+					w_full = true,
+					ds.Settings.Row {
+						icon = "chat-round-line",
+						label = function()
+							local title = row:get().title
+							return if title ~= "" then title else locale.s("settings.archived.untitled")
+						end,
+						control = ui.row {
+							gap = "$space.1",
+							ds.IconButton {
+								id = `project-archived-open-{chat.id}`, icon = "arrow-up-right", label = ui.t("shell.workspace.project_archived_open"),
+								size = "sm", tone = "quiet", on_click = function() route.open_session(chat.id) end,
+							},
+							ds.IconButton {
+								icon = "archive-up-minimalistic", label = ui.t("settings.archived.restore"), size = "sm", tone = "quiet",
+								on_click = function() sessions.unarchive(chat.id) end,
+							},
+							ds.IconButton {
+								icon = "trash-bin-minimalistic", label = ui.t("common.delete"), size = "sm", tone = "danger",
+								on_click = function() sessions.delete(chat.id) end,
+							},
+						},
+					},
+				}
+			end, { key = function(chat: sessions.Chat) return chat.id end }),
+		},
+	}
 end
 
-function M.open_project_usage(project_id: string)
-	usage_project:set(project_id)
-	usage_open:set(true)
-end
-
--- ---------------------------------------------------------------------------
--- Dialogs mounted in the sidebar
--- ---------------------------------------------------------------------------
+-- Dialogs mounted in the sidebar.
 function M.dialogs(): Node
 	return ui.div {
 		sdlc_matrix.Dialogs(),
-		-- Project archived chats dialog
-		ds.Dialog {
-			open = arch_open,
-			title = function(): string
-				return `{locale.s("shell.workspace.archived_chats")} · {project_name_of(arch_project:get())}`
-			end,
-			size = "lg",
-			close_in_header = true,
-			build = function(): Node
-				local pid = arch_project:peek()
-				return ui.column {
-					id = "project-archived-dialog",
-					w_full = true,
-					gap = "$space.3",
-					ds.TextField {
-						value = arch_query,
-						name = ui.t("settings.archived.search"),
-						placeholder = function(): string return locale.s("settings.archived.search") end,
-						clearable = true,
-						w_full = true,
-					},
-					ui.presence(function(): string
-						local q = trim(arch_query:get())
-						local list = sessions.now:get().archived or {}
-						local n = 0
-						for _, c in list do
-							if c.project == pid then
-								n += 1
-							end
-						end
-						return `{pid}|{n}|{q}`
-					end, function(): Node
-						local q = string.lower(trim(arch_query:peek()))
-						local list = sessions.now:peek().archived or {}
-						local matches: { sessions.Chat } = {}
-						for _, c in list do
-							if c.project == pid then
-								local title = if c.title ~= "" then c.title else locale.s("settings.archived.untitled")
-								if q == "" or string.find(string.lower(title), q, 1, true) ~= nil then
-									table.insert(matches, c)
-								end
-							end
-						end
-						if #matches == 0 then
-							return ds.EmptyState {
-								icon = "archive-minimalistic",
-								size = "sm",
-								title = ui.t("shell.workspace.project_archived_empty"),
-							}
-						end
-						local rows: { Node } = {}
-						for _, c in matches do
-							local chat = c
-							local title = if chat.title ~= "" then chat.title else locale.s("settings.archived.untitled")
-							table.insert(rows, ui.row {
-								id = `project-archived-row-{chat.id}`,
-								w_full = true,
-								gap = "$space.2",
-								items = "center",
-								ui.div {
-									grow = 1,
-									min_w = 0,
-									M.project_nav_row(`project-archived-open-{chat.id}`, "chat-round-line", title, function()
-										arch_open:set(false)
-										route.open_session(chat.id)
-									end),
-								},
-								ds.IconButton {
-									icon = "archive-up-minimalistic",
-									label = ui.t("settings.archived.restore"),
-									size = "sm",
-									tone = "quiet",
-									on_click = function()
-										sessions.unarchive(chat.id)
-									end,
-								},
-								ds.IconButton {
-									icon = "trash-bin-minimalistic",
-									label = ui.t("common.delete"),
-									size = "sm",
-									tone = "danger",
-									on_click = function()
-										sessions.delete(chat.id)
-									end,
-								},
-							})
-						end
-						return ui.column { w_full = true, gap = "$space.1", rows }
-					end, { w_full = true }),
-				}
-			end,
-		},
-
-		-- Project usage dialog
-		ds.Dialog {
-			open = usage_open,
-			title = function(): string
-				return `{locale.s("shell.workspace.usage")} · {project_name_of(usage_project:get())}`
-			end,
-			size = "md",
-			close_in_header = true,
-			build = function(): Node
-				local pid = usage_project:peek()
-				local now = sessions.now:peek()
-				local threads = 0
-				local working = 0
-				local archived = 0
-				local agents_used: { [string]: boolean } = {}
-				for _, c in now.chats do
-					if c.project == pid then
-						threads += 1
-						if c.status == "working" then
-							working += 1
-						end
-						if c.agent and c.agent ~= "" then
-							agents_used[c.agent] = true
-						end
-					end
-				end
-				for _, c in (now.archived or {}) do
-					if c.project == pid then
-						archived += 1
-					end
-				end
-				local agent_list: { string } = {}
-				for k in agents_used do
-					table.insert(agent_list, k)
-				end
-				table.sort(agent_list)
-				local agents_str = if #agent_list > 0 then table.concat(agent_list, ", ") else locale.s("shell.workspace.usage_none")
-				local function stat(label_key: string, val: string): Node
-					return ui.row {
-						w_full = true,
-						py = "$space.1",
-						gap = "$space.2",
-						items = "center",
-						ui.text { locale.t(label_key), grow = 1, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.secondary" },
-						ui.text { val, text_size = "$font.size.sm", line_height = "$font.line.sm", weight = "$font.weight.medium", color = "$text.primary" },
-					}
-				end
-				return ui.column {
-					id = "project-usage-dialog",
-					w_full = true,
-					gap = "$space.2",
-					stat("shell.workspace.usage_threads", tostring(threads)),
-					stat("shell.workspace.usage_working", tostring(working)),
-					stat("shell.workspace.usage_archived", tostring(archived)),
-					stat("shell.workspace.usage_agents", agents_str),
-				}
-			end,
-		},
-
 		-- Create / edit meta-plan document dialog
 		ds.Dialog {
 			open = doc_edit_open,

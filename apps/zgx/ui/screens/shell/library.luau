@@ -4,12 +4,13 @@ local locale = require("@ds/locale")
 local toast = require("@ds/toast")
 local ContextMenu = require("@ds/context_menu")
 local FadeText = require("@ds/fade_text")
+local FileViewer = require("@ds/file_viewer")
 local auth = require("@account/auth")
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
 local view = require("@app/screens/shell/view")
 
-type Artifact = {
+export type Artifact = {
 	id: string,
 	name: string,
 	kind: string,
@@ -49,21 +50,74 @@ function M.scan()
 	return ui.call("library.scan", {}):await()
 end
 
-local function open(id: string)
+function M.open(id: string)
 	ui.call("library.open", { id = id }):after(function() end, function()
 		toast.show { tone = "danger", title = locale.s(prefix .. "open_failed") }
 	end)
 end
 
-local function export(item: Artifact)
+local function export(id: string, name: string)
 	ui.task(function()
-		local target = ui.save_file({ title = locale.s(prefix .. "save_copy"), name = item.filename or item.name }):await()
+		local target = ui.save_file({ title = locale.s(prefix .. "save_copy"), name = name }):await()
 		if target then
-			ui.call("library.export", { id = item.id, path = target.path }):after(function() end, function()
+			ui.call("library.export", { id = id, path = target.path }):after(function() end, function()
 				toast.show { tone = "danger", title = locale.s(prefix .. "save_failed") }
 			end)
 		end
 	end)
+end
+
+type Preview = FileViewer.Doc & { html: string?, pdf: string? }
+
+function M.preview(id: string): Promise<Preview>
+	return ui.call("library.preview", { id = id }) :: any
+end
+
+local function html_frame(source: string): string
+	local doc = [[<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; base-uri 'none'; form-action 'none'">]] .. source
+	local escaped = string.gsub(doc, '[&"<>]', { ["&"] = "&amp;", ['"'] = "&quot;", ["<"] = "&lt;", [">"] = "&gt;" })
+	return [[<!doctype html><style>html,body,iframe{width:100%;height:100%;margin:0;border:0;display:block}</style><iframe sandbox title="Artifact" srcdoc="]] .. escaped .. [["></iframe>]]
+end
+
+function M.Preview(id: string, name: string): Node
+	local doc = ui.use_state({ path = name, state = "loading" } :: Preview)
+	local alive = true
+	ui.on_cleanup(function() alive = false end)
+	M.preview(id):after(function(value: Preview)
+		if alive then doc:set(value) end
+	end, function()
+		if alive then doc:set({ path = name, state = "error", error = locale.s(prefix .. "open_failed") }) end
+	end)
+	return ui.column {
+		id = "library-artifact-preview", w_full = true, grow = 1, min_h = 0,
+		ui.row {
+			w_full = true, justify = "end", px = "$space.2",
+			ds.IconButton {
+				icon = "download", label = label("save_copy"), tone = "quiet", size = "sm",
+				on_click = function() export(id, doc:peek().path) end,
+			},
+		},
+		ui.presence(function()
+			local value = doc:get()
+			return if value.html then "html" elseif value.pdf then "pdf" else "file"
+		end, function(kind: string): Node
+			if kind == "file" then
+				return FileViewer { doc = function() return doc:get() end, readonly = true }
+			end
+			local value = doc:peek()
+			return ui.webview {
+				w_full = true, grow = 1, min_h = 0,
+				profile = "ephemeral", messages = false, new_windows = false, inspectable = false,
+				src = value.pdf,
+				html = if value.html then html_frame(value.html) else nil,
+				on_error = function()
+					if alive then
+						doc:set({ path = value.path, state = "error", error = locale.s(prefix .. "open_failed") })
+					end
+				end,
+			}
+		end, { w_full = true, grow = 1, min_h = 0 }),
+	}
 end
 
 local function card(_item: Artifact, _index: number, row: State<Artifact>): Node
@@ -85,7 +139,7 @@ local function card(_item: Artifact, _index: number, row: State<Artifact>): Node
 			w_full = true,
 			h = 146,
 			rounded = "$radius.md",
-			bg = "$surface.sunken",
+			bg = "$surface.base",
 			hover = { border_color = "$border" },
 			border = 1,
 			border_color = "$border.subtle",
@@ -94,7 +148,7 @@ local function card(_item: Artifact, _index: number, row: State<Artifact>): Node
 			justify = "center",
 			cursor = "pointer",
 			label = name,
-			on_click = function() open(row:get().id) end,
+			on_click = function() M.open(row:get().id) end,
 			ui.presence(function(): string
 				return row:get().thumbnail or ""
 			end, function(src: string): Node
@@ -130,10 +184,10 @@ local function card(_item: Artifact, _index: number, row: State<Artifact>): Node
 					local entry = row:get()
 					local url = entry.url
 					return {
-						{ label = label("open"), on_select = function() open(entry.id) end },
+						{ label = label("open"), on_select = function() M.open(entry.id) end },
 						if url
 							then { label = label("copy_link"), on_select = function() ui.clipboard.write(url) end }
-							else { label = label("save_copy"), on_select = function() export(entry) end },
+							else { label = label("save_copy"), on_select = function() export(entry.id, entry.filename or entry.name) end },
 					}
 				end,
 				ds.IconButton {

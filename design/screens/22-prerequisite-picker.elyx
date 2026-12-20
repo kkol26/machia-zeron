@@ -1,0 +1,108 @@
+use "../../apps/zgx/fonts/Geist.ttf"
+use "../../apps/zgx/fonts/Geist-SemiBold.ttf"
+import "./theme.elyx" as theme
+import "../../apps/zgx/ui/assets/icons/ui/alt-arrow-left.svg" as svgaltarrowleft
+import "../../apps/zgx/ui/assets/icons/ui/close-thin.svg" as svgclosethin
+import "../../apps/zgx/ui/assets/icons/ui/search.svg" as svgsearch
+import "../../apps/zgx/ui/assets/icons/ui/alt-arrow-right.svg" as svgaltarrowright
+import "../../apps/zgx/ui/assets/icons/ui/info-circle.svg" as svginfocircle
+import "../../apps/zgx/ui/assets/icons/ui/check-circle.svg" as svgcheckcircle
+
+export browse = frame {
+  left: 0px, top: 0px, width: 420px, height: 405px, fill: theme.colors.card,
+  children: [glyph1, label2, glyph3, label4, surface5, surface6, glyph7, label8, label9, label10, glyph11, label12, label13, glyph14, label15, label16, glyph17, surface18, label19, surface20, label21],
+  glyph1 = asset {left: 17px, top: 17px, width: 16px, height: 16px, contents: svgaltarrowleft, fill: theme.colors.ink},
+  label2 = text {left: 40px, top: 16px, contents: "Redirect B", font-size: 15, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph3 = asset {left: 388px, top: 17px, width: 16px, height: 16px, contents: svgclosethin, fill: theme.colors.muted},
+  label4 = text {left: 18px, top: 52px, contents: "Replacement must supply the revision on main.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface5 = frame {left: 18px, top: 88px, width: 384px, height: 36px, fill: theme.colors.edge, corner-radius: 7px},
+  surface6 = frame {left: 19px, top: 89px, width: 382px, height: 34px, fill: theme.colors.workspace, corner-radius: 6px},
+  glyph7 = asset {left: 30px, top: 98px, width: 16px, height: 16px, contents: svgsearch, fill: theme.colors.muted},
+  label8 = text {left: 53px, top: 97px, contents: "Find a task…", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  label9 = text {left: 28px, top: 145px, contents: "C   Expose revision via RPC", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label10 = text {left: 28px, top: 166px, contents: "83bd104 on main", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.success},
+  glyph11 = asset {left: 371px, top: 155px, width: 16px, height: 16px, contents: svgaltarrowright, fill: theme.colors.muted},
+  label12 = text {left: 28px, top: 207px, contents: "D   Prepare preview build", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.muted},
+  label13 = text {left: 28px, top: 228px, contents: "Wrong target · feature/ui", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph14 = asset {left: 371px, top: 217px, width: 16px, height: 16px, contents: svginfocircle, fill: theme.colors.muted},
+  label15 = text {left: 28px, top: 269px, contents: "E   Test revision badge", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.muted},
+  label16 = text {left: 28px, top: 290px, contents: "Would create a dependency cycle", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph17 = asset {left: 371px, top: 279px, width: 16px, height: 16px, contents: svginfocircle, fill: theme.colors.muted},
+  surface18 = frame {left: 18px, top: 336px, width: 384px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label19 = text {left: 18px, top: 362px, contents: "A remains the prerequisite.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface20 = frame {left: 267px, top: 354px, width: 134px, height: 32px, fill: theme.colors.control, corner-radius: 6px},
+  label21 = text {left: 279px, top: 362px, contents: "Use replacement", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.disabled}
+}
+
+export selected = frame {
+  left: 0px, top: 480px, width: 420px, height: 405px, fill: theme.colors.card,
+  children: [glyph22, label23, glyph24, label25, surface26, surface27, glyph28, label29, surface30, surface31, label32, label33, glyph34, label35, label36, glyph37, label38, label39, glyph40, surface41, label42, surface43, label44],
+  glyph22 = asset {left: 17px, top: 17px, width: 16px, height: 16px, contents: svgaltarrowleft, fill: theme.colors.ink},
+  label23 = text {left: 40px, top: 16px, contents: "Redirect B", font-size: 15, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph24 = asset {left: 388px, top: 17px, width: 16px, height: 16px, contents: svgclosethin, fill: theme.colors.muted},
+  label25 = text {left: 18px, top: 52px, contents: "Replacement must supply the revision on main.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface26 = frame {left: 18px, top: 88px, width: 384px, height: 36px, fill: theme.colors.edge, corner-radius: 7px},
+  surface27 = frame {left: 19px, top: 89px, width: 382px, height: 34px, fill: theme.colors.workspace, corner-radius: 6px},
+  glyph28 = asset {left: 30px, top: 98px, width: 16px, height: 16px, contents: svgsearch, fill: theme.colors.muted},
+  label29 = text {left: 53px, top: 97px, contents: "Find a task…", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface30 = frame {left: 13px, top: 138px, width: 394px, height: 57px, fill: theme.colors.accent, corner-radius: 7px},
+  surface31 = frame {left: 14px, top: 139px, width: 392px, height: 55px, fill: #322c3e, corner-radius: 6px},
+  label32 = text {left: 28px, top: 145px, contents: "C   Expose revision via RPC", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label33 = text {left: 28px, top: 166px, contents: "83bd104 on main", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.success},
+  glyph34 = asset {left: 371px, top: 155px, width: 16px, height: 16px, contents: svgcheckcircle, fill: theme.colors.selected},
+  label35 = text {left: 28px, top: 207px, contents: "D   Prepare preview build", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.muted},
+  label36 = text {left: 28px, top: 228px, contents: "Wrong target · feature/ui", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph37 = asset {left: 371px, top: 217px, width: 16px, height: 16px, contents: svginfocircle, fill: theme.colors.muted},
+  label38 = text {left: 28px, top: 269px, contents: "E   Test revision badge", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.muted},
+  label39 = text {left: 28px, top: 290px, contents: "Would create a dependency cycle", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph40 = asset {left: 371px, top: 279px, width: 16px, height: 16px, contents: svginfocircle, fill: theme.colors.muted},
+  surface41 = frame {left: 18px, top: 336px, width: 384px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label42 = text {left: 18px, top: 362px, contents: "Only B will change.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface43 = frame {left: 267px, top: 354px, width: 134px, height: 32px, fill: theme.colors.primary, corner-radius: 6px},
+  label44 = text {left: 279px, top: 362px, contents: "Use replacement", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.onPrimary}
+}
+
+export empty = frame {
+  left: 0px, top: 960px, width: 420px, height: 405px, fill: theme.colors.card,
+  children: [glyph45, label46, glyph47, label48, surface49, surface50, glyph51, label52, label53, label54, surface55, label56, surface57, label58],
+  glyph45 = asset {left: 17px, top: 17px, width: 16px, height: 16px, contents: svgaltarrowleft, fill: theme.colors.ink},
+  label46 = text {left: 40px, top: 16px, contents: "Redirect B", font-size: 15, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph47 = asset {left: 388px, top: 17px, width: 16px, height: 16px, contents: svgclosethin, fill: theme.colors.muted},
+  label48 = text {left: 18px, top: 52px, contents: "Replacement must supply the revision on main.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface49 = frame {left: 18px, top: 88px, width: 384px, height: 36px, fill: theme.colors.edge, corner-radius: 7px},
+  surface50 = frame {left: 19px, top: 89px, width: 382px, height: 34px, fill: theme.colors.workspace, corner-radius: 6px},
+  glyph51 = asset {left: 30px, top: 98px, width: 16px, height: 16px, contents: svgsearch, fill: theme.colors.ink},
+  label52 = text {left: 53px, top: 97px, contents: "documentation", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  label53 = text {left: 26px, top: 162px, contents: "No matching tasks", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label54 = text {left: 26px, top: 192px, contents: "Try another title or keep the current dependency.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface55 = frame {left: 18px, top: 336px, width: 384px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label56 = text {left: 18px, top: 362px, contents: "A remains the prerequisite.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface57 = frame {left: 267px, top: 354px, width: 134px, height: 32px, fill: theme.colors.control, corner-radius: 6px},
+  label58 = text {left: 279px, top: 362px, contents: "Use replacement", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.disabled}
+}
+
+export changed = frame {
+  left: 0px, top: 1440px, width: 420px, height: 405px, fill: theme.colors.card,
+  children: [glyph59, label60, glyph61, label62, surface63, surface64, glyph65, label66, label67, label68, glyph69, label70, label71, glyph72, label73, label74, glyph75, surface76, label77, surface78, label79],
+  glyph59 = asset {left: 17px, top: 17px, width: 16px, height: 16px, contents: svgaltarrowleft, fill: theme.colors.ink},
+  label60 = text {left: 40px, top: 16px, contents: "Redirect B", font-size: 15, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph61 = asset {left: 388px, top: 17px, width: 16px, height: 16px, contents: svgclosethin, fill: theme.colors.muted},
+  label62 = text {left: 18px, top: 52px, contents: "Replacement must supply the revision on main.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface63 = frame {left: 18px, top: 88px, width: 384px, height: 36px, fill: theme.colors.edge, corner-radius: 7px},
+  surface64 = frame {left: 19px, top: 89px, width: 382px, height: 34px, fill: theme.colors.workspace, corner-radius: 6px},
+  glyph65 = asset {left: 30px, top: 98px, width: 16px, height: 16px, contents: svgsearch, fill: theme.colors.muted},
+  label66 = text {left: 53px, top: 97px, contents: "Find a task…", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  label67 = text {left: 28px, top: 145px, contents: "C   Expose revision via RPC", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.muted},
+  label68 = text {left: 28px, top: 166px, contents: "No longer available", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph69 = asset {left: 371px, top: 155px, width: 16px, height: 16px, contents: svginfocircle, fill: theme.colors.muted},
+  label70 = text {left: 28px, top: 207px, contents: "D   Prepare preview build", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.muted},
+  label71 = text {left: 28px, top: 228px, contents: "Wrong target · feature/ui", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph72 = asset {left: 371px, top: 217px, width: 16px, height: 16px, contents: svginfocircle, fill: theme.colors.muted},
+  label73 = text {left: 28px, top: 269px, contents: "E   Test revision badge", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.muted},
+  label74 = text {left: 28px, top: 290px, contents: "Would create a dependency cycle", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph75 = asset {left: 371px, top: 279px, width: 16px, height: 16px, contents: svginfocircle, fill: theme.colors.muted},
+  surface76 = frame {left: 18px, top: 336px, width: 384px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label77 = text {left: 18px, top: 362px, contents: "Task changed. Refresh the list.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.waiting},
+  surface78 = frame {left: 267px, top: 354px, width: 134px, height: 32px, fill: theme.colors.control, corner-radius: 6px},
+  label79 = text {left: 279px, top: 362px, contents: "Refresh list", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink}
+}

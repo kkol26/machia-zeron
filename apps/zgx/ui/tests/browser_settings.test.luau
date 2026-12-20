@@ -53,9 +53,9 @@ local function seed(app: any)
 	app:frames(20)
 end
 
-test("Browser settings: a heading of its own, Browsing and History, and General no longer has Open links in", function()
+test("Browser settings: Browsing and History are under Agents, and General no longer has Open links in", function()
 	local app = settings()
-	expect(app:has(`{NAV} >> "Browser"`)).to_be(true)
+	expect(app:has(`{NAV} >> "Agents"`)).to_be(true)
 	expect(app:has(`{NAV} >> role:tab "History"`)).to_be(true)
 	expect(app:state("shell_route_path")).to_be("/settings/browser")
 	for _, label in { "Links and search", "Open links in", "Search engine", "Zoom", "Page zoom", "Developer", "Allow inspecting pages" } do

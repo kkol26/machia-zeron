@@ -190,7 +190,7 @@ mod tests {
             .unwrap();
         let before = snapshot(&doc, &history);
         let inspected = history.lock().unwrap().inspected_parts;
-        source.update_context_usage(Some(10), Some(100)).unwrap();
+        source.update_context_usage(zeron_proto::ContextUsage { tokens: Some(10), window: Some(100), last_call: None }).unwrap();
         doc.doc()
             .import_with(&source.export_snapshot().unwrap(), REPLAY_ORIGIN)
             .unwrap();

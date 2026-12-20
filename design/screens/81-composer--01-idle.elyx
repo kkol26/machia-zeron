@@ -1,0 +1,13 @@
+use "../../apps/zgx/fonts/Geist.ttf"
+use "../../apps/zgx/fonts/Geist-SemiBold.ttf"
+import "./theme.elyx" as theme
+import "./shell.elyx" as shell
+
+export screen = frame {
+  width: 800px, height: 278px, fill: theme.colors.workspace,
+  children: [label1, part2],
+  label1 = text {left: 32px, top: 28px, contents: "Message composer", font-size: 18, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  part2 = frame : shell.composerBar {left: 32px, top: 86px}
+}
+
+

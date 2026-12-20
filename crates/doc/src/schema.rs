@@ -741,13 +741,13 @@ impl SessionDoc {
 
     pub fn update_context_usage(
         &self,
-        tokens: Option<u64>,
-        window: Option<u64>,
+        usage: zeron_proto::ContextUsage,
     ) -> Result<(), DocError> {
         let previous = self.context_usage().unwrap_or_default();
         let next = zeron_proto::ContextUsage {
-            tokens: tokens.or(previous.tokens),
-            window: window.filter(|n| *n > 0).or(previous.window),
+            tokens: usage.tokens.or(previous.tokens),
+            window: usage.window.filter(|n| *n > 0).or(previous.window),
+            last_call: if usage.tokens.is_some() { usage.last_call } else { previous.last_call },
         };
         if next != previous {
             self.doc
@@ -760,7 +760,25 @@ impl SessionDoc {
 
     pub fn clear_context_usage(&self) -> Result<(), DocError> {
         self.doc.get_map("meta").delete("contextUsage")?;
+        self.doc.get_map("meta").delete("contextReport")?;
         self.commit();
+        Ok(())
+    }
+
+    pub fn context_report(&self) -> Option<serde_json::Value> {
+        let loro::ValueOrContainer::Value(LoroValue::String(value)) =
+            self.doc.get_map("meta").get("contextReport")?
+        else {
+            return None;
+        };
+        serde_json::from_str(&value).ok()
+    }
+
+    pub fn save_context_report(&self, report: &serde_json::Value) -> Result<(), DocError> {
+        if self.context_report().as_ref() != Some(report) {
+            self.doc.get_map("meta").insert("contextReport", serde_json::to_string(report)?)?;
+            self.commit();
+        }
         Ok(())
     }
 
@@ -4004,7 +4022,7 @@ mod context_usage_tests {
     fn context_snapshot_survives_remote_import_restart_and_rebuild() {
         let host = SessionDoc::init("context-chat").unwrap();
         assert_eq!(host.context_usage(), None);
-        host.update_context_usage(Some(150_000), Some(200_000))
+        host.update_context_usage(zeron_proto::ContextUsage { tokens: Some(150_000), window: Some(200_000), last_call: None })
             .unwrap();
         let replica = SessionDoc::from_doc(LoroDoc::new());
         replica
@@ -4014,7 +4032,7 @@ mod context_usage_tests {
         assert_eq!(replica.context_usage(), host.context_usage());
         let version = host.doc().oplog_vv();
         // Compaction is a replacement, not an accumulating counter. Zero capacity is invalid.
-        host.update_context_usage(Some(0), Some(0)).unwrap();
+        host.update_context_usage(zeron_proto::ContextUsage { tokens: Some(0), window: Some(0), last_call: None }).unwrap();
         replica
             .doc()
             .import(&host.doc().export(ExportMode::updates(&version)).unwrap())
@@ -4023,10 +4041,11 @@ mod context_usage_tests {
             replica.context_usage(),
             Some(zeron_proto::ContextUsage {
                 tokens: Some(0),
-                window: Some(200_000)
+                window: Some(200_000),
+                last_call: None,
             })
         );
-        host.update_context_usage(None, Some(1_000_000)).unwrap();
+        host.update_context_usage(zeron_proto::ContextUsage { tokens: None, window: Some(1_000_000), last_call: None }).unwrap();
         assert_eq!(host.context_usage().unwrap().tokens, Some(0));
         let rebuilt = crate::rebuild_thin_doc(&host).unwrap().doc;
         assert_eq!(rebuilt.context_usage(), host.context_usage());

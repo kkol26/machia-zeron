@@ -221,6 +221,7 @@ async fn happy_path_normalizes_events_and_tags_subagents() {
     assert!(!events.iter().any(|e| matches!(e, AgentEvent::Error { .. })));
 
     assert!(events.contains(&AgentEvent::Usage {
+        cached_input_tokens: None,
         input_tokens: 10,
         output_tokens: 20
     }));

@@ -184,11 +184,20 @@ impl CoreClient {
         project_id: String,
         task_id: String,
         attempt_id: String,
+        expected_version: Option<u64>,
+        candidate_revision: Option<String>,
     ) -> CoreResult<ProjectTaskInfo> {
         let client = self.client.clone();
         let t = on_runtime(async move {
             client
-                .select_task_attempt(&device_id, &project_id, &task_id, &attempt_id)
+                .select_task_attempt(
+                    &device_id,
+                    &project_id,
+                    &task_id,
+                    &attempt_id,
+                    expected_version,
+                    candidate_revision.as_deref(),
+                )
                 .await
         })
         .await?;

@@ -4,8 +4,7 @@
 --   - Top toolbar: Chat with Project Task Manager, Kanban <-> Dependency Graph switch,
 --     thread filter, and `+ New task`.
 --   - Focused view (on clicking any task): Left 20% single-layer Kanban column with
---     `< Layer >` switcher; Right 80% split view (Implement / Review / Group Chat +
---     Multi-Model Provider Logo Carousel | Configurable Outputs).
+--     `< Layer >` switcher; Right 80% split view (task conversations and outputs).
 
 local ds = require("@ds")
 local Menu = require("@ds/menu")
@@ -26,11 +25,14 @@ local Header = require("@app/screens/shell/workspace_header")
 
 local M = {}
 
-local view_mode = ui.state("tasks_view_mode", "kanban" :: "kanban" | "graph")
+local view_mode = ui.state("tasks_view_mode", "kanban" :: "kanban" | "graph" | "summary")
 local filter_thread = ui.state("tasks_filter_thread", false)
 local filter_stage = ui.state("tasks_filter_stage", nil :: string?)
 local filter_domain = ui.state("tasks_filter_domain", nil :: string?)
 local filter_model = ui.state("tasks_filter_model", nil :: string?)
+local filter_visibility = ui.state("tasks_filter_visibility", "on_board" :: "on_board" | "removed" | "all")
+local removed_search = ui.state("tasks_removed_search", "")
+local resolving_dep = ui.state("tasks_resolving_dep", nil :: { taskId: string, prereqId: string }?)
 local legacy_orchestrators = ui.state("tasks_orchestrator_chats", {} :: { [string]: string })
 local orchestrator_ids = ui.persist("project_orchestrator_ids", {} :: { [string]: string })
 local opening_orchestrator = ui.state("opening_project_orchestrator", nil :: string?)
@@ -534,6 +536,7 @@ local function any_filter_active(): boolean
 		or filter_stage:get() ~= nil
 		or filter_domain:get() ~= nil
 		or filter_model:get() ~= nil
+		or filter_visibility:get() ~= "on_board"
 end
 
 local function clear_filters()
@@ -542,6 +545,8 @@ local function clear_filters()
 		filter_stage:set(nil)
 		filter_domain:set(nil)
 		filter_model:set(nil)
+		filter_visibility:set("on_board")
+		removed_search:set("")
 	end)
 end
 
@@ -579,6 +584,7 @@ local function filter_menu(): Node
 					filter_stage:get() or "",
 					filter_domain:get() or "",
 					filter_model:get() or "",
+					filter_visibility:get(),
 				}
 				for _, t in (pool.tasks or {}) do
 					table.insert(parts, `{t.id}:{tostring(t.updatedAt or 0)}`)
@@ -695,6 +701,28 @@ local function filter_menu(): Node
 						table.unpack(stage_rows),
 					},
 					Menu.Rule {},
+					Menu.Group {
+						heading = "Task visibility",
+						Menu.Row {
+							id = "tasks-filter-vis-board",
+							label = "On board",
+							checked = function() return filter_visibility:get() == "on_board" end,
+							on_click = function() filter_visibility:set("on_board") end,
+						},
+						Menu.Row {
+							id = "tasks-filter-vis-removed",
+							label = "Removed",
+							checked = function() return filter_visibility:get() == "removed" end,
+							on_click = function() filter_visibility:set("removed") end,
+						},
+						Menu.Row {
+							id = "tasks-filter-vis-all",
+							label = "All tasks",
+							checked = function() return filter_visibility:get() == "all" end,
+							on_click = function() filter_visibility:set("all") end,
+						},
+					},
+					Menu.Rule {},
 					if #domains + #models > 8
 						then ui.scroll {
 							w_full = true,
@@ -762,7 +790,7 @@ local function candidate_logos_row(cands: { tasks_store.CandidateEntry }, compac
 			overflow = "hidden",
 			items = "center",
 			justify = "center",
-			bg = "$surface.sunken",
+			bg = "$surface.raised",
 			border = 1,
 			border_color = "$border.subtle",
 			color = "$text.primary",
@@ -791,7 +819,7 @@ local function candidate_logos_row(cands: { tasks_store.CandidateEntry }, compac
 				w = size,
 				h = size,
 				rounded = "$radius.full",
-				bg = "$surface.sunken",
+				bg = "$surface.raised",
 				border = 1,
 				border_color = "$border.subtle",
 				items = "center",
@@ -866,7 +894,13 @@ local function task_card_action(
 	return nil, "$text.tertiary"
 end
 
-local function task_card(t: tasks_store.ProjectTask, active_chat_id: string?, compact: boolean, _narrow: (() -> boolean)?): Node
+local function task_card(
+	t: tasks_store.ProjectTask,
+	active_chat_id: string?,
+	compact: boolean,
+	_narrow: (() -> boolean)?,
+	all_tasks: { tasks_store.ProjectTask }?
+): Node
 	local sk = tasks_store.status_kind(t)
 	local from_here = active_chat_id ~= nil and t.originChatId == active_chat_id
 	local dep_count = #(t.declaredDeps or {}) + #(t.managerDeps or {})
@@ -877,6 +911,102 @@ local function task_card(t: tasks_store.ProjectTask, active_chat_id: string?, co
 	local ts: number? = if type(raw_ts) == "number" and raw_ts > 0
 		then (if raw_ts > 1e12 then math.floor(raw_ts / 1000) else raw_ts)
 		else nil
+	local version = (t :: any).version
+	local removed = (t :: any).removedFromBoardAt ~= nil
+	local stop_intent = (t :: any).stopIntent
+	local stop_state = if type(stop_intent) == "table" then stop_intent.state else nil
+	local integration = tasks_store.integration_summary(t, all_tasks)
+	local dep_evals = if all_tasks then tasks_store.evaluate_dependencies(t, all_tasks) else {}
+	local blocking_dep: tasks_store.DependencyEvaluationUI? = nil
+	for _, ev in dep_evals do
+		if ev.state ~= "satisfied" and ev.state ~= "waived" then
+			blocking_dep = ev
+			break
+		end
+	end
+	local is_terminal = sk == "completed" or sk == "cancelled"
+	local menu_open = ui.use_state(false)
+
+	if removed then action_label = "Removed"
+	elseif stop_state == "paused" then action_label = "Paused"
+	elseif stop_state == "stopping" then action_label = "Stopping…"
+	elseif blocking_dep then action_label, action_color = blocking_dep.title, blocking_dep.tone
+	elseif integration then action_label, action_color = integration.badge, integration.lineColor end
+
+	local function build_card_menu(): { any }
+		local items: { any } = {}
+		local dep = blocking_dep
+		if dep and not removed then
+			table.insert(items, {
+				label = if dep.canResolve then "Resolve dependency" else "Open prerequisite",
+				icon = "clock-circle",
+				run = function()
+					if dep.canResolve then
+						resolving_dep:set({ taskId = t.id, prereqId = dep.prerequisiteTaskId })
+					else
+						for _, other in all_tasks or {} do
+							if other.id == dep.prerequisiteTaskId then select_task(other) break end
+						end
+					end
+				end,
+			})
+		end
+		if not is_terminal and not removed then
+			table.insert(items, { label = "Mark complete", icon = "check-circle",
+				run = function() tasks_store.complete(t.projectId, t.id, version, {}) end })
+			if stop_state == "paused" then
+				table.insert(items, {
+					value = "resume",
+					label = "Resume",
+					icon = "action-play",
+					run = function() tasks_store.resume(t.projectId, t.id, version) end,
+				})
+			elseif stop_state == "stopping" then
+				table.insert(items, {
+					value = "stopping",
+					label = "Stopping…",
+					icon = "stop",
+					disabled = true,
+					run = function() end,
+				})
+			elseif sk == "inProgress" or sk == "verifyingCi" or sk == "inReview" or sk == "queued" then
+				table.insert(items, {
+					value = "stop",
+					label = "Stop",
+					icon = "stop",
+					run = function() tasks_store.stop(t.projectId, t.id, version) end,
+				})
+			end
+			table.insert(items, {
+				value = "cancel",
+				label = "Cancel task",
+				icon = "close-circle",
+				run = function() tasks_store.cancel(t.projectId, t.id, version) end,
+			})
+		elseif not removed then
+			table.insert(items, {
+				value = "remove",
+				label = "Remove from board",
+				icon = "archive-minimalistic",
+				run = function() tasks_store.remove_from_board(t.projectId, t.id, version) end,
+			})
+		else
+			table.insert(items, {
+				value = "restore",
+				label = "Restore to board",
+				icon = "restart",
+				run = function()
+					local ok, req = pcall(tasks_store.restore_to_board, t.projectId, t.id, version)
+					if ok and req and req.after then
+						req:after(function()
+							ds.toast.show { title = "Restored to Done. No work was started.", tone = "success" }
+						end, function() end)
+					end
+				end,
+			})
+		end
+		return items
+	end
 
 	return ds.Surface {
 		id = `task-card-{t.id}`,
@@ -896,7 +1026,38 @@ local function task_card(t: tasks_store.ProjectTask, active_chat_id: string?, co
 			justify = "between",
 			gap = "$space.2",
 			ui.div { w = 7, h = 7, rounded = "$radius.full", bg = task_status_dot_color(sk), shrink = 0 },
-			candidate_logos_row(cands, compact),
+			ui.row { items = "center", gap = "$space.1",
+				candidate_logos_row(cands, compact),
+				if not compact then
+				ui.popover(Menu.panel {
+					open = menu_open,
+					anchor = ds.IconButton {
+						id = `task-actions-{t.id}`,
+						icon = "more-horizontal",
+						label = "Task actions",
+						size = "sm",
+						tone = "quiet",
+						on_click = function() menu_open:toggle() end,
+					},
+					placement = { side = "bottom", align = "end", offset = 4 },
+					w = 220,
+					Menu.Group((function()
+						local rows: { Node } = {}
+						for _, item in build_card_menu() do
+							table.insert(rows, Menu.Row {
+								label = item.label,
+								icon = item.icon,
+								disabled = item.disabled,
+								on_click = function()
+									menu_open:set(false)
+									item.run()
+								end,
+							})
+						end
+						return rows
+					end)()),
+				}) else nil,
+			},
 		},
 		ui.text {
 			t.title,
@@ -954,10 +1115,10 @@ local function layer_index_of(key: string): number
 end
 
 local function kanban_column(layer: tasks_store.KanbanLayerDef, list: { tasks_store.ProjectTask }, active_chat: string?,
-	hidden: () -> boolean, narrow: () -> boolean): Node
+	hidden: () -> boolean, narrow: () -> boolean, all_tasks: { tasks_store.ProjectTask }?): Node
 	local cards: { Node } = {}
 	for _, t in list do
-		table.insert(cards, task_card(t, active_chat, false, narrow))
+		table.insert(cards, task_card(t, active_chat, false, narrow, all_tasks))
 	end
 	return ui.column {
 		key = layer.key,
@@ -1024,6 +1185,10 @@ local function focused_layer_rail(
 	for _, t in list do
 		table.insert(cards, task_card(t, active_chat, true))
 	end
+	if #cards == 0 then table.insert(cards, lane_empty_state(layer.key)) end
+	local offset = ui.use_state(0)
+	local extent = ui.use_state(0)
+	local view_h = ui.use_state(0)
 
 	return ui.column {
 		hidden = hidden,
@@ -1031,7 +1196,10 @@ local function focused_layer_rail(
 		min_w = 220,
 		max_w = 320,
 		h_full = true,
-		p = "$space.3",
+		pl = "$space.3",
+		pr = "$space.1",
+		pt = "$space.1",
+		pb = "$space.1",
 		gap = "$space.2",
 		-- `< In progress >` layer switcher header
 		ui.row {
@@ -1077,22 +1245,32 @@ local function focused_layer_rail(
 				end,
 			},
 		},
-		ui.scroll {
+		ui.div {
 			w_full = true,
 			grow = 1,
 			min_h = 0,
-			if #cards > 0
-				then ui.column { w_full = true, gap = "$space.2", table.unpack(cards) }
-				else lane_empty_state(layer.key),
+			relative = true,
+			ui.scroll {
+				w_full = true, h_full = true, offset = offset,
+				on_resize = function(sz) view_h:set(sz.h) end,
+				ui.column {
+					w_full = true, gap = "$space.2", pr = "$space.2",
+					on_resize = function(sz) extent:set(sz.h) end,
+					table.unpack(cards),
+				},
+			},
+			ds.Rail { id = "focused-layer-scrollbar", offset = offset, extent = extent, view = view_h,
+				hint = function() return true end },
 		},
 	}
 end
 
 local function task_focus(task: tasks_store.ProjectTask, task_project: string, project: sessions.Project?,
-	outputs: { string }, compact: () -> boolean, visible: (() -> boolean)?, focus: task_focus_view.FocusState): Node
+	outputs: { string }, compact: () -> boolean, visible: (() -> boolean)?, focus: task_focus_view.FocusState,
+	docked: { tab: string, back: () -> () }?): Node
 	local panel_state = require("@app/screens/panel/state")
 	local function back()
-		tasks_store.selected_task_id:set(nil)
+		if docked then docked.back() else tasks_store.selected_task_id:set(nil) end
 	end
 	local function reveal()
 		view.destination:set("home")
@@ -1125,14 +1303,23 @@ local function task_focus(task: tasks_store.ProjectTask, task_project: string, p
 		split_tools = function(cand, side) return panel.split_tools(side, output_key(cand)) end,
 		compact = compact,
 		visible = visible,
+		docked = docked ~= nil,
+		provider_logos = function(candidates) return candidate_logos_row(candidates, true) end,
 		on_close = back,
 		on_open_chat = open_chat,
-		thread = function(chat)
-			local slot = "task-focus-" .. chat
+		thread = function(chat, recipient, read_only, steer_stage)
+			local slot = if docked then `task-focus-{docked.tab}-{chat}` else "task-focus-" .. chat
 			local lanes = require("@app/screens/chat/lanes")
 			ui.on_cleanup(function() lanes.watch(slot, nil) end)
-			return require("@app/screens/chat/lane_tab").Tab {
-				tab = { id = slot, kind = "side_chat", chat = chat, data = { parent = task.originChatId } },
+			return ui.column {
+				w_full = true, grow = 1, min_h = 0,
+				if recipient then ui.text {
+					recipient, px = "$space.3", py = "$space.1", text_size = "$font.size.xs", color = "$text.secondary",
+				} else nil,
+				require("@app/screens/chat/lane_tab").Tab {
+					tab = { id = slot, kind = if read_only then "subagent" else "side_chat", chat = chat,
+						data = { parent = task.originChatId, steer_stage = steer_stage } },
+				},
 			}
 		end,
 		chat_actions = function(candidate, layout, small)
@@ -1144,9 +1331,21 @@ local function task_focus(task: tasks_store.ProjectTask, task_project: string, p
 						icon = "split-columns", run = layout.toggle_outputs },
 				}
 				local kind = tasks_store.status_kind(task)
-				if kind ~= "completed" and kind ~= "cancelled" then
+				local version = (task :: any).version
+				local removed = (task :: any).removedFromBoardAt ~= nil
+				if kind ~= "completed" and kind ~= "cancelled" and not removed then
+					table.insert(options, { value = "mark-complete", label = "Mark complete", icon = "check-circle",
+						run = function() tasks_store.complete(task_project, task.id, version, {}) end })
+					table.insert(options, { value = "stop-task", label = "Stop", icon = "stop",
+						run = function() tasks_store.stop(task_project, task.id, version) end })
 					table.insert(options, { value = "cancel-task", label = "Cancel task", icon = "close",
-						run = function() tasks_store.cancel(task_project, task.id) end })
+						run = function() tasks_store.cancel(task_project, task.id, version) end })
+				elseif not removed then
+					table.insert(options, { value = "remove-task", label = "Remove from board", icon = "archive-minimalistic",
+						run = function() tasks_store.remove_from_board(task_project, task.id, version) end })
+				else
+					table.insert(options, { value = "restore-task", label = "Restore to board", icon = "restart",
+						run = function() tasks_store.restore_to_board(task_project, task.id, version) end })
 				end
 				return options
 			end
@@ -1154,9 +1353,11 @@ local function task_focus(task: tasks_store.ProjectTask, task_project: string, p
 				layout.show_outputs()
 				panel_state.open(output_key(candidate()), "terminal")
 			end
+			if docked then
+				return Header.menu("task-focus-chat-options", "More task options", "more-horizontal", more)
+			end
 			return ui.row {
 				items = "center", shrink = 0, gap = "$zeron.space.hair",
-				Header.switcher("task-focus-chat-switcher", nil, ctx),
 				ui.presence(function() return if ctx.chat() then "chat" else "task" end, function(kind)
 					if kind == "chat" then
 						return Header.chat_actions("task-focus-chat", ctx.chat, nil, nil, small,
@@ -1277,6 +1478,163 @@ local function task_focus(task: tasks_store.ProjectTask, task_project: string, p
 	}
 end
 
+function M.ChatTasks(tab_id: string, chat_id: string, project_id: string, visible: (() -> boolean)?): Node
+	local pid, _, space_id = resolve_project(project_id)
+	local selected = ui.state(`chat-tasks-selected-{tab_id}`, nil :: string?)
+	local search = ui.use_state("")
+	local focus = task_focus_view.state()
+	ui.effect(function()
+		if not visible or visible() then pcall(tasks_store.watch, pid, false) end
+	end)
+	local function list(): { tasks_store.ProjectTask }
+		return tasks_store.for_chat(pid, chat_id)
+	end
+	local function find_task(id: string): tasks_store.ProjectTask?
+		for _, task in tasks_store.for_chat(pid, chat_id, true) do
+			if task.id == id then return task end
+		end
+		return nil
+	end
+	return ui.column {
+		id = "chat-tasks-pane", w_full = true, grow = 1, min_h = 0,
+		ui.presence(function()
+			local id = selected:get()
+			if id then
+				local task = find_task(id)
+				if task then return `{id}/{(task :: any).version or 0}/{task.updatedAt or 0}` end
+			end
+			return ""
+		end, function(key: string): Node
+			if key == "" then
+				return ui.column {
+					w_full = true, grow = 1, min_h = 0, p = "$space.2", gap = "$space.2",
+					ds.TextField { value = search, placeholder = "Search tasks" },
+					ui.scroll {
+						w_full = true, grow = 1, min_h = 0,
+						ui.column {
+							w_full = true, gap = "$space.1",
+							ui.each(ui.computed(function()
+								local query = string.lower(search:get())
+								local matched = {}
+								for _, task in list() do
+									if query == "" or string.find(string.lower(task.title), query, 1, true) then
+										table.insert(matched, task)
+									end
+								end
+								return matched
+							end), function(task: tasks_store.ProjectTask): Node
+								local kind = tasks_store.status_kind(task)
+								local label = if kind == "queued" or kind == "pendingTriage" then "Queued"
+									elseif kind == "needsHumanReview" or kind == "needsDecision" then "Needs you"
+									elseif kind == "completed" then "Done"
+									elseif kind == "failed" then "Failed"
+									elseif kind == "cancelled" then "Cancelled"
+									else "Running"
+								return ds.Button {
+									id = `chat-task-{task.id}`, w_full = true, tone = "ghost",
+									on_click = function() selected:set(task.id) end,
+									ui.text { task.title, grow = 1, truncate = true },
+									ui.text { label, text_size = "$font.size.xs", color = "$text.secondary" },
+								}
+							end, { key = function(task) return `{task.id}/{task.updatedAt or 0}` end }),
+							ui.show(function() return #list() == 0 end,
+								ui.text { "No queued or running tasks from this chat yet.", color = "$text.secondary", wrap = true }),
+						},
+					},
+				}
+			end
+			local id = selected:peek()
+			local task = if id then find_task(id) else nil
+			if task then
+				local function back() selected:set(nil) end
+				return ui.column {
+					w_full = true, grow = 1, min_h = 0,
+					ui.row { px = "$space.2", py = "$space.1", shrink = 0,
+						ds.Button { id = "chat-tasks-back", tone = "ghost", size = "xs", label = "Back to tasks", on_click = back, "‹ Tasks" },
+					},
+					task_focus(task, pid, project_record_of(space_id), tasks_store.expected_outputs_for(space_id or pid),
+						function() return true end, visible, focus, { tab = tab_id, back = back }),
+				}
+			end
+			return ui.div {}
+		end, { w_full = true, grow = 1, min_h = 0 }),
+	}
+end
+
+local function project_summary(project: sessions.Project?, list: { tasks_store.ProjectTask }, all: { tasks_store.ProjectTask }): Node
+	local files = require("@app/screens/files/api")
+	local key = if project then "tasks:" .. project.id else ""
+	if project and project.git then
+		local ok, watch = pcall(files.watch, key, { space = project.id, device = project.device, root = project.path })
+		if ok and watch then
+			watch:after(function() end, function() end)
+			ui.on_cleanup(function() files.unwatch(key) end)
+		end
+	end
+	local function affected(t: tasks_store.ProjectTask): string
+		local dirty = files.git:get()[key]
+		local details = {}
+		for _, dep in tasks_store.evaluate_dependencies(t, all) do
+			if dep.state ~= "satisfied" and dep.state ~= "waived" then
+				table.insert(details, dep.detail)
+			end
+		end
+		local kind = tasks_store.status_kind(t)
+		if (t :: any).stopIntent then
+			table.insert(details, t.managerNote or "Paused")
+		elseif kind == "queued" and #details == 0 and #(t.conflictIds or {}) == 0 then
+			table.insert(details, "Ready")
+		else
+			table.insert(details, kind)
+		end
+		local receipt = ((t :: any).integrationReceipts or {})
+		for _, item in receipt do
+			if item.verified then table.insert(details, `{item.targetRef} · {tasks_store.short_rev(item.candidateRevision)}`) end
+		end
+		for path in dirty or {} do
+			for _, scope in { t.expectedPaths or {}, t.touchedPaths or {} } do
+				local found = false
+				for _, p in scope do
+					local prefix = string.gsub(p, "[/*]+$", "")
+					if path == prefix or string.sub(path, 1, #prefix+1) == prefix .. "/" then
+						table.insert(details, `Review local changes to {path}`)
+						found = true
+						break
+					end
+				end
+				if found then break end
+			end
+		end
+		return table.concat(details, " · ")
+	end
+	local rows: { Node } = {}
+	for _, t in list do
+		table.insert(rows, ui.button {
+			w_full = true, label = t.title, on_click = function() select_task(t) end,
+			ui.column {
+				w_full = true, p = "$space.2", gap = "$space.1", bg = "$surface.raised", rounded = "$radius.md",
+				ui.text { t.title, text_size = "$font.size.sm", weight = "$font.weight.semibold", color = "$text.primary", wrap = true },
+				ui.text { function() return affected(t) end, text_size = "$font.size.xs", color = "$text.secondary", wrap = true },
+			},
+		})
+	end
+	return ui.scroll { id = "task-summary", w_full = true, grow = 1, min_h = 0,
+		ui.column {
+			w_full = true, p = "$space.3", gap = "$space.2",
+			ui.text { "Project summary", text_size = "$font.size.sm", weight = "$font.weight.semibold" },
+			ui.text { function()
+				local dirty = files.git:get()[key]
+				if not dirty then return "Checkout status unavailable" end
+				local paths = {}
+				for file in dirty do table.insert(paths, file) end
+				table.sort(paths)
+				return if #paths == 0 then "No local changes" else "Changed files · author unknown · " .. table.concat(paths, ", ")
+			end, text_size = "$font.size.xs", color = "$text.secondary", wrap = true },
+			table.unpack(rows),
+		},
+	}
+end
+
 function M.Workspace(project_id: string?, visible: (() -> boolean)?): Node
 	local focus = task_focus_view.state()
 	local board_width = ui.use_state(0)
@@ -1342,6 +1700,13 @@ function M.Workspace(project_id: string?, visible: (() -> boolean)?): Node
 			view_mode:set("graph")
 		end,
 		lit = function() return view_mode:get() == "graph" end,
+	})
+	table.insert(actions, { value = "view-summary", label = "Project summary", icon = "info-circle",
+		run = function()
+			tasks_store.selected_task_id:set(nil)
+			view_mode:set("summary")
+		end,
+		lit = function() return view_mode:get() == "summary" end,
 	})
 	table.insert(actions, { value = "new-task", label = "New task", icon = "plus",
 		run = function() show_create:toggle() end,
@@ -1604,6 +1969,48 @@ function M.Workspace(project_id: string?, visible: (() -> boolean)?): Node
 					return true
 				end,
 			}),
+			-- Dependency resolution overlay card
+			ui.presence(function(): string
+				local r = resolving_dep:get()
+				return if r then `{r.taskId}:{r.prereqId}` else ""
+			end, function(key: string): Node
+				if key == "" then return ui.div {} end
+				local r = resolving_dep:peek()
+				if not r then return ui.div {} end
+				local pool = tasks_store.pool:peek()
+				local all = pool.tasks or {}
+				local target_task: tasks_store.ProjectTask? = nil
+				for _, t in all do
+					if t.id == r.taskId then target_task = t; break end
+				end
+				if not target_task then return ui.div {} end
+				local ev: tasks_store.DependencyEvaluationUI? = nil
+				for _, item in tasks_store.evaluate_dependencies(target_task, all) do
+					if item.prerequisiteTaskId == r.prereqId then ev = item; break end
+				end
+				if not ev then return ui.div {} end
+				return ui.column {
+					w_full = true, shrink = 0, px = "$space.4", py = "$space.3", gap = "$space.2",
+					task_inspector.DependencyResolutionCard {
+						project_id = pool.projectId,
+						task = target_task,
+						eval = ev,
+						all_tasks = all,
+						on_close = function() resolving_dep:set(nil) end,
+					},
+					ui.div { w_full = true, h = 1, shrink = 0, bg = "$zeron.inset.edge" },
+				}
+			end, { w_full = true, shrink = 0, hidden = function() return resolving_dep:get() == nil end }),
+			-- Removed tasks search bar when viewing Removed
+			ui.show(function() return filter_visibility:get() == "removed" end, ui.row {
+				w_full = true, shrink = 0, px = "$space.4", py = "$space.2", gap = "$space.2", items = "center",
+				ds.TextField { grow = 1, value = removed_search, placeholder = "Search removed tasks…" },
+				ui.show(function() return removed_search:get() ~= "" end, ds.Button {
+					tone = "ghost", size = "xs",
+					on_click = function() removed_search:set("") end,
+					ui.text { "Clear search", text_size = "$font.size.xs", color = "$accent" },
+				}),
+			}),
 			-- Main Body: 80/20 Focused Task View OR Full Kanban Board OR Dependency Graph
 			ui.presence(function(): string
 				local pool = tasks_store.pool:get()
@@ -1613,24 +2020,40 @@ function M.Workspace(project_id: string?, visible: (() -> boolean)?): Node
 				local f_stage = filter_stage:get() or ""
 				local f_domain = filter_domain:get() or ""
 				local f_model = filter_model:get() or ""
+				local f_vis = filter_visibility:get()
+				local r_q = if f_vis == "removed" then removed_search:get() else ""
 				local sel = tasks_store.selected_task_id:get() or ""
 				local layer = if sel ~= "" then tasks_store.active_layer:get() else ""
-				local parts = { pool.projectId or "", active_chat, mode, f_thread, f_stage, f_domain, f_model, sel, layer }
+				local parts = { pool.projectId or "", active_chat, mode, f_thread, f_stage, f_domain, f_model, f_vis, r_q, sel, layer }
 				for _, t in (pool.tasks or {}) do
-					table.insert(parts, `{t.id}:{tasks_store.status_kind(t)}:{tostring(t.updatedAt or 0)}`)
+					local ver = tostring((t :: any).version or 0)
+					local rem = if (t :: any).removedFromBoardAt ~= nil then "R" else "B"
+					table.insert(parts, `{t.id}:{tasks_store.status_kind(t)}:{ver}:{rem}:{tostring(t.updatedAt or 0)}`)
 				end
 				return table.concat(parts, "|")
 			end, function(): Node
 				local pool = tasks_store.pool:peek()
+				local all_tasks: { tasks_store.ProjectTask } = pool.tasks or {}
 				local active_chat = route.current:peek().session
 				local f_thread = filter_thread:peek()
 				local f_stage = filter_stage:peek()
 				local f_domain = filter_domain:peek()
 				local f_model = filter_model:peek()
+				local f_vis = filter_visibility:peek()
+				local r_q = string.lower(removed_search:peek())
 				local filtered: { tasks_store.ProjectTask } = {}
-				for _, t in (pool.tasks or {}) do
+				for _, t in all_tasks do
 					local ok = true
-					if f_thread and t.originChatId ~= active_chat then
+					local is_removed = (t :: any).removedFromBoardAt ~= nil
+					if f_vis == "on_board" and is_removed then
+						ok = false
+					elseif f_vis == "removed" and not is_removed then
+						ok = false
+					end
+					if ok and f_vis == "removed" and r_q ~= "" and not string.find(string.lower(t.title), r_q, 1, true) then
+						ok = false
+					end
+					if ok and f_thread and t.originChatId ~= active_chat then
 						ok = false
 					end
 					if ok and f_stage and tasks_store.kanban_layer_of(t) ~= f_stage then
@@ -1680,22 +2103,40 @@ function M.Workspace(project_id: string?, visible: (() -> boolean)?): Node
 						w_full = true,
 						grow = 1,
 						min_h = 0,
-						p = function() return if board_width:get() < 600 then "$space.2" else "$space.4" end,
-						gap = "$space.3",
+						px = "$space.1",
+						pt = "$space.1",
+						pb = "$space.1",
+						gap = 0,
 						items = "stretch",
 						-- Left 20%: Single active Kanban layer with `< Layer >` switcher
 						focused_layer_rail(layers_map, active_chat, function() return board_width:get() < 850 end),
+						ui.div {
+							w = 2, h_full = true, shrink = 0, bg = "$text.secondary",
+						},
 						-- Right 80%: Focused Split View (Chat Threads | Outputs)
 						ui.div {
 							grow = 4,
 							min_w = 0,
 							h_full = true,
+							relative = true,
 							task_focus(sel_task, if pool.projectId ~= "" then pool.projectId else cur_pid,
 								project_record_of(cur_sp_id), expected_outs, function() return board_width:get() < 600 end, visible, focus),
+							ui.div {
+								-- Align the inset glyph itself with the divider's top and edge.
+								absolute = true, top = -6, left = -6,
+								ds.IconButton {
+									id = "task-focus-close", icon = "hide-task-drawer", label = "Hide task drawer",
+									size = "sm", tone = "normal", tooltip_side = "bottom",
+									on_click = function() tasks_store.selected_task_id:set(nil) end,
+								},
+							},
 						},
 					}
 				end
 
+				if view_mode:peek() == "summary" then
+					return project_summary(project_record_of(project_tile_id()), filtered, all_tasks)
+				end
 				if view_mode:peek() == "graph" then
 					return ui.column {
 						w_full = true,
@@ -1712,12 +2153,24 @@ function M.Workspace(project_id: string?, visible: (() -> boolean)?): Node
 					}
 				end
 
+				if f_vis == "removed" and #filtered == 0 and r_q ~= "" then
+					return ui.column {
+						w_full = true, h_full = true, grow = 1, items = "center", justify = "center", gap = "$space.2", p = "$space.6",
+						ui.text { "No removed tasks match this search.", text_size = "$font.size.sm", weight = "$font.weight.semibold", color = "$text.primary" },
+						ds.Button {
+							tone = "ghost", size = "sm",
+							on_click = function() removed_search:set("") end,
+							ui.text { "Clear search", text_size = "$font.size.xs", color = "$accent" },
+						},
+					}
+				end
+
 				local cols: { Node } = {}
 				for i, layer in tasks_store.KANBAN_LAYERS do
 					local function outside_page(): boolean
 						return i < visible_start:get() or i > visible_end:get()
 					end
-					table.insert(cols, kanban_column(layer, layers_map[layer.key], active_chat, outside_page, narrow_column))
+					table.insert(cols, kanban_column(layer, layers_map[layer.key], active_chat, outside_page, narrow_column, all_tasks))
 					if i < total_columns then
 						table.insert(cols, ui.div {
 							key = `divider-{i}`,

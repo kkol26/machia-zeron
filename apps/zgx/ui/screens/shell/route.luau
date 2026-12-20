@@ -582,6 +582,9 @@ end
 -- (its repository, its name or its path), else none: the composer picks
 -- one there (as the panel home's side chats' "+" does).
 local function placed(project: string?, device: string): (string?, string)
+	if device == "cloud" then
+		return project, device
+	end
 	local now = sessions.now:peek()
 	for _, d in now.devices do
 		if d.id == device and d.cloud then

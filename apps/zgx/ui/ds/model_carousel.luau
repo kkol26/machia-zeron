@@ -127,7 +127,7 @@ local function logo_slot(cand: Candidate, active: boolean, on_click: (() -> ())?
 		items = "center",
 		justify = "center",
 		rounded = if active then "$radius.lg" else "$radius.md",
-		bg = if active then "$surface.raised" else "$surface.sunken",
+		bg = if active then "$surface.raised" else "$surface.base",
 		border = 1,
 		border_color = if active then "$focus.ring" else "$border.subtle",
 		opacity = if active then 1 else ui.raw(0.48, "dim inactive side logos in cover-flow carousel"),

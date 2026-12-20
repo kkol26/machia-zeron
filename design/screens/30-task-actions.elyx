@@ -1,0 +1,92 @@
+use "../../apps/zgx/fonts/Geist.ttf"
+use "../../apps/zgx/fonts/Geist-SemiBold.ttf"
+import "./theme.elyx" as theme
+import "../../apps/zgx/ui/assets/icons/ui/stop.svg" as svgstop
+import "../../apps/zgx/ui/assets/icons/ui/close-circle.svg" as svgclosecircle
+import "../../apps/zgx/ui/assets/icons/ui/action-play.svg" as svgactionplay
+import "../../apps/zgx/ui/assets/icons/ui/clock-circle.svg" as svgclockcircle
+import "../../apps/zgx/ui/assets/icons/ui/archive-minimalistic.svg" as svgarchiveminimalistic
+
+export running = frame {
+  left: 0px, top: 0px, width: 340px, height: 261px, fill: theme.colors.card,
+  children: [label1, surface2, label3, surface4, label5, surface6, glyph7, label8, label9, surface10, glyph11, label12, label13],
+  label1 = text {left: 16px, top: 16px, contents: "Expose task revision", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  surface2 = frame {left: 239px, top: 14px, width: 61.4px, height: 23px, fill: theme.colors.control, corner-radius: 5px},
+  label3 = text {left: 248px, top: 18px, contents: "Running", font-size: 11, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.muted},
+  surface4 = frame {left: 16px, top: 58px, width: 139px, height: 32px, fill: theme.colors.primary, corner-radius: 6px},
+  label5 = text {left: 28px, top: 66px, contents: "Mark complete", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.onPrimary},
+  surface6 = frame {left: 16px, top: 107px, width: 308px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph7 = asset {left: 17px, top: 125px, width: 16px, height: 16px, contents: svgstop, fill: theme.colors.ink},
+  label8 = text {left: 40px, top: 124px, contents: "Stop", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label9 = text {left: 40px, top: 147px, contents: "Pause work and keep progress.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface10 = frame {left: 16px, top: 184px, width: 308px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph11 = asset {left: 17px, top: 202px, width: 16px, height: 16px, contents: svgclosecircle, fill: theme.colors.danger},
+  label12 = text {left: 40px, top: 201px, contents: "Cancel task", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.danger},
+  label13 = text {left: 40px, top: 224px, contents: "End this attempt and stop follow-ups.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted}
+}
+
+export stopping = frame {
+  left: 0px, top: 480px, width: 340px, height: 261px, fill: theme.colors.card,
+  children: [label14, surface15, label16, surface17, label18, surface19, glyph20, label21, label22, surface23, glyph24, label25, label26],
+  label14 = text {left: 16px, top: 16px, contents: "Expose task revision", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  surface15 = frame {left: 239px, top: 14px, width: 73.80000000000001px, height: 23px, fill: #3c3226, corner-radius: 5px},
+  label16 = text {left: 248px, top: 18px, contents: "Stopping…", font-size: 11, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.waiting},
+  surface17 = frame {left: 16px, top: 58px, width: 139px, height: 32px, fill: theme.colors.primary, corner-radius: 6px},
+  label18 = text {left: 28px, top: 66px, contents: "Mark complete", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.onPrimary},
+  surface19 = frame {left: 16px, top: 107px, width: 308px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph20 = asset {left: 17px, top: 125px, width: 16px, height: 16px, contents: svgstop, fill: theme.colors.disabled},
+  label21 = text {left: 40px, top: 124px, contents: "Stopping…", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.disabled},
+  label22 = text {left: 40px, top: 147px, contents: "Waiting for the worker to stop.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface23 = frame {left: 16px, top: 184px, width: 308px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph24 = asset {left: 17px, top: 202px, width: 16px, height: 16px, contents: svgclosecircle, fill: theme.colors.danger},
+  label25 = text {left: 40px, top: 201px, contents: "Cancel task", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.danger},
+  label26 = text {left: 40px, top: 224px, contents: "End this attempt and stop follow-ups.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted}
+}
+
+export paused = frame {
+  left: 0px, top: 960px, width: 340px, height: 261px, fill: theme.colors.card,
+  children: [label27, surface28, label29, surface30, label31, surface32, glyph33, label34, label35, surface36, glyph37, label38, label39],
+  label27 = text {left: 16px, top: 16px, contents: "Expose task revision", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  surface28 = frame {left: 239px, top: 14px, width: 55.2px, height: 23px, fill: #3c3226, corner-radius: 5px},
+  label29 = text {left: 248px, top: 18px, contents: "Paused", font-size: 11, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.waiting},
+  surface30 = frame {left: 16px, top: 58px, width: 139px, height: 32px, fill: theme.colors.primary, corner-radius: 6px},
+  label31 = text {left: 28px, top: 66px, contents: "Mark complete", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.onPrimary},
+  surface32 = frame {left: 16px, top: 107px, width: 308px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph33 = asset {left: 17px, top: 125px, width: 16px, height: 16px, contents: svgactionplay, fill: theme.colors.ink},
+  label34 = text {left: 40px, top: 124px, contents: "Resume", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label35 = text {left: 40px, top: 147px, contents: "Continue from the paused attempt.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface36 = frame {left: 16px, top: 184px, width: 308px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph37 = asset {left: 17px, top: 202px, width: 16px, height: 16px, contents: svgclosecircle, fill: theme.colors.danger},
+  label38 = text {left: 40px, top: 201px, contents: "Cancel task", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.danger},
+  label39 = text {left: 40px, top: 224px, contents: "End this attempt and stop follow-ups.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted}
+}
+
+export completed = frame {
+  left: 0px, top: 1440px, width: 340px, height: 208px, fill: theme.colors.card,
+  children: [label40, surface41, label42, glyph43, label44, label45, surface46, glyph47, label48, label49],
+  label40 = text {left: 16px, top: 16px, contents: "Expose task revision", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  surface41 = frame {left: 239px, top: 14px, width: 73.80000000000001px, height: 23px, fill: #223732, corner-radius: 5px},
+  label42 = text {left: 248px, top: 18px, contents: "Completed", font-size: 11, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.success},
+  glyph43 = asset {left: 16px, top: 59px, width: 16px, height: 16px, contents: svgclockcircle, fill: theme.colors.waiting},
+  label44 = text {left: 39px, top: 58px, contents: "main unchanged · B is still waiting", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.waiting},
+  label45 = text {left: 16px, top: 91px, contents: "Marked complete by you · 10:42", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface46 = frame {left: 16px, top: 126px, width: 308px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph47 = asset {left: 16px, top: 146px, width: 16px, height: 16px, contents: svgarchiveminimalistic, fill: theme.colors.ink},
+  label48 = text {left: 39px, top: 145px, contents: "Remove from board", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label49 = text {left: 39px, top: 169px, contents: "Keep this task in history.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted}
+}
+
+export cancelled = frame {
+  left: 0px, top: 1920px, width: 340px, height: 208px, fill: theme.colors.card,
+  children: [label50, surface51, label52, glyph53, label54, label55, surface56, glyph57, label58, label59],
+  label50 = text {left: 16px, top: 16px, contents: "Expose task revision", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  surface51 = frame {left: 239px, top: 14px, width: 73.80000000000001px, height: 23px, fill: theme.colors.control, corner-radius: 5px},
+  label52 = text {left: 248px, top: 18px, contents: "Cancelled", font-size: 11, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.muted},
+  glyph53 = asset {left: 16px, top: 59px, width: 16px, height: 16px, contents: svgclockcircle, fill: theme.colors.waiting},
+  label54 = text {left: 39px, top: 58px, contents: "main unchanged · B is still waiting", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.waiting},
+  label55 = text {left: 16px, top: 91px, contents: "Cancelled by you · 10:42", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface56 = frame {left: 16px, top: 126px, width: 308px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph57 = asset {left: 16px, top: 146px, width: 16px, height: 16px, contents: svgarchiveminimalistic, fill: theme.colors.ink},
+  label58 = text {left: 39px, top: 145px, contents: "Remove from board", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label59 = text {left: 39px, top: 169px, contents: "Keep this task in history.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted}
+}

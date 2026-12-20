@@ -352,6 +352,7 @@ async fn happy_path_maps_shim_frames_and_tags_subagents() {
     )));
 
     assert!(events.contains(&AgentEvent::Usage {
+        cached_input_tokens: None,
         input_tokens: 11,
         output_tokens: 5
     }));

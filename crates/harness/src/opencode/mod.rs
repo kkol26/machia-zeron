@@ -3160,7 +3160,7 @@ fn context_usage_event(info: &Value, context_windows: &HashMap<String, u64>) -> 
         .and_then(Value::as_str)
         .zip(info.get("modelID").and_then(Value::as_str))
         .and_then(|(provider, model)| context_windows.get(&format!("{provider}/{model}")).copied());
-    (tokens.is_some() || window.is_some()).then_some(AgentEvent::ContextUsage { tokens, window })
+    (tokens.is_some() || window.is_some()).then_some(AgentEvent::ContextUsage { tokens, window, last_call: None })
 }
 
 /// The requested effort as a variant id the model actually advertises.
@@ -3981,7 +3981,10 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                     let output = tokens.get("output").and_then(Value::as_u64).unwrap_or(0);
                     if input > 0 || output > 0 {
                         *pending_usage = Some(AgentEvent::Usage {
-                            input_tokens: input,
+                            cached_input_tokens: tokens.pointer("/cache/read").and_then(Value::as_u64),
+                            input_tokens: input
+                                .saturating_add(tokens.pointer("/cache/read").and_then(Value::as_u64).unwrap_or_default())
+                                .saturating_add(tokens.pointer("/cache/write").and_then(Value::as_u64).unwrap_or_default()),
                             output_tokens: output,
                         });
                     }
@@ -5675,7 +5678,8 @@ mod context_tests {
             context_usage_event(&info, &windows),
             Some(AgentEvent::ContextUsage {
                 tokens: Some(42100),
-                window: Some(200000)
+                window: Some(200000),
+                last_call: None,
             })
         );
         assert_eq!(
@@ -5689,7 +5693,8 @@ mod context_tests {
             ),
             Some(AgentEvent::ContextUsage {
                 tokens: Some(0),
-                window: None
+                window: None,
+                last_call: None,
             })
         );
     }
@@ -5716,7 +5721,8 @@ mod context_tests {
             ),
             Some(AgentEvent::ContextUsage {
                 tokens: Some(10),
-                window: None
+                window: None,
+                last_call: None,
             })
         );
     }
@@ -5731,7 +5737,8 @@ mod context_tests {
             context_usage_event(&info, &HashMap::new()),
             Some(AgentEvent::ContextUsage {
                 tokens: Some(12),
-                window: None
+                window: None,
+                last_call: None,
             })
         );
     }

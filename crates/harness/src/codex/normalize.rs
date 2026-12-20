@@ -7,7 +7,8 @@
 
 use serde_json::Value;
 use zeron_proto::{
-    AgentEvent, DoneStatus, TodoItem, TodoStatus, ToolCall, ToolReview, ToolReviewStatus,
+    AgentEvent, ContextCallUsage, DoneStatus, TodoItem, TodoStatus, ToolCall, ToolReview,
+    ToolReviewStatus,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -317,6 +318,7 @@ pub(crate) fn usage_event(params: &Value) -> Option<AgentEvent> {
             .unwrap_or_default()
     };
     Some(AgentEvent::Usage {
+        cached_input_tokens: field(last, &["cachedInputTokens", "cached_input_tokens"]).and_then(Value::as_u64),
         input_tokens: count(&["inputTokens", "input_tokens"]),
         output_tokens: count(&["outputTokens", "output_tokens"]),
     })
@@ -325,23 +327,22 @@ pub(crate) fn usage_event(params: &Value) -> Option<AgentEvent> {
 pub(crate) fn context_usage_event(params: &Value) -> Option<AgentEvent> {
     let usage = field(params, &["tokenUsage", "token_usage"])?;
     let last = usage.get("last");
-    let tokens = last
-        .and_then(|last| field(last, &["totalTokens", "total_tokens"]).and_then(Value::as_u64))
-        .or_else(|| {
-            let last = last?;
-            let input = field(last, &["inputTokens", "input_tokens"])?.as_u64()?;
-            Some(
-                input.saturating_add(
-                    field(last, &["outputTokens", "output_tokens"])
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0),
-                ),
-            )
+    let count = |keys: &[&str]| field(last?, keys).and_then(Value::as_u64);
+    let input = count(&["inputTokens", "input_tokens"]);
+    let output = count(&["outputTokens", "output_tokens"]);
+    let tokens = count(&["totalTokens", "total_tokens"])
+        .or_else(|| input.map(|input| input.saturating_add(output.unwrap_or(0))));
+    let last_call = input.zip(output).filter(|(input, output)| input.checked_add(*output) == tokens)
+        .map(|(input, output)| ContextCallUsage {
+            input,
+            output,
+            cached_input: count(&["cachedInputTokens", "cached_input_tokens"]).filter(|n| *n <= input),
+            reasoning_output: count(&["reasoningOutputTokens", "reasoning_output_tokens"]).filter(|n| *n <= output),
         });
     let window = field(usage, &["modelContextWindow", "model_context_window"])
         .and_then(Value::as_u64)
         .filter(|n| *n > 0);
-    (tokens.is_some() || window.is_some()).then_some(AgentEvent::ContextUsage { tokens, window })
+    (tokens.is_some() || window.is_some()).then_some(AgentEvent::ContextUsage { tokens, window, last_call })
 }
 
 /// Tool-shaped Codex items must always close the lifecycle they open: started
@@ -1308,8 +1309,9 @@ mod tests {
     #[test]
     fn usage_reads_last_snapshot_under_both_spellings() {
         assert_eq!(
-            usage_event(&json!({"tokenUsage": {"last": {"inputTokens": 42, "outputTokens": 7}}})),
+            usage_event(&json!({"tokenUsage": {"last": {"inputTokens": 42, "cachedInputTokens": 12, "outputTokens": 7}}})),
             Some(AgentEvent::Usage {
+                cached_input_tokens: Some(12),
                 input_tokens: 42,
                 output_tokens: 7
             })
@@ -1317,6 +1319,7 @@ mod tests {
         assert_eq!(
             usage_event(&json!({"token_usage": {"last": {"input_tokens": 1, "output_tokens": 2}}})),
             Some(AgentEvent::Usage {
+                cached_input_tokens: None,
                 input_tokens: 1,
                 output_tokens: 2
             })
@@ -1668,7 +1671,8 @@ mod context_tests {
             }})),
             Some(AgentEvent::ContextUsage {
                 tokens: Some(42000),
-                window: Some(200000)
+                window: Some(200000),
+                last_call: None,
             })
         );
         assert_eq!(
@@ -1677,13 +1681,28 @@ mod context_tests {
             }})),
             Some(AgentEvent::ContextUsage {
                 tokens: Some(0),
-                window: None
+                window: None,
+                last_call: Some(ContextCallUsage { input: 0, output: 0, cached_input: None, reasoning_output: None }),
             })
         );
         assert_eq!(
             context_usage_event(&json!({"tokenUsage": {"total": {"totalTokens": 100}}})),
             None
         );
+    }
+
+    #[test]
+    fn context_reports_the_latest_call_breakdown_without_using_billing_totals() {
+        let event = context_usage_event(&json!({"tokenUsage": {
+            "last": {"inputTokens": 50000, "cachedInputTokens": 20000, "outputTokens": 2000,
+                     "reasoningOutputTokens": 1500, "totalTokens": 52000},
+            "total": {"totalTokens": 900000}, "modelContextWindow": 200000
+        }}));
+        assert_eq!(event, Some(AgentEvent::ContextUsage {
+            tokens: Some(52000), window: Some(200000),
+            last_call: Some(ContextCallUsage { input: 50000, output: 2000,
+                cached_input: Some(20000), reasoning_output: Some(1500) }),
+        }));
     }
 }
 

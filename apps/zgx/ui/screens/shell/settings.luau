@@ -128,8 +128,6 @@ end
 -- the window (Zeron's: the window's buttons sit in it).
 local TITLE_H = 38
 -- The group the pages that come and go list ahead of.
-local EXTRAS_BEFORE = "Zeron"
-
 -- Archived: sessions put away (screens/settings/archived), last.
 M.add {
 	id = "archived",
@@ -137,7 +135,7 @@ M.add {
 	icon = "archive-minimalistic",
 	-- (Under a heading of its own, last: Zeron keeps it in its last run of
 	-- pages, apart from the account's and the organization's.)
-	group = "Workspace",
+	group = "Agents",
 	view = function(): Node
 		return require("@app/screens/settings/archived").view()
 	end,
@@ -167,16 +165,20 @@ local TITLE_KEYS: { [string]: { string } } = {
 	devices = { "Devices", "settings.devices.title" },
 	projects = { "Projects", "settings.projects.title" },
 	members = { "Members", "settings.members.title" },
-	profile = { "Account", "settings.profile.title" },
+	profile = { "Profile", "settings.profile.nav_title" },
 	cloud = { "Cloud", "settings.cloud.title" },
 	billing = { "Billing", "settings.billing.title" },
-	about = { "About & updates", "settings.about.title" },
+	about = { "About", "settings.about.nav_title" },
 	archived = { "Archived", "settings.archived.title" },
 	plugins = { "Plugins", "plugins.page.title" },
 	themes = { "Themes", "themes.page.title" },
 	templates = { "Templates", "templates.page.title" },
 }
 local GROUP_KEYS: { [string]: string } = {
+	App = "settings.shell.group.app",
+	Agents = "settings.shell.group.agents",
+	Code = "settings.shell.group.code",
+	Account = "settings.shell.group.account",
 	Personal = "settings.shell.group.personal",
 	Browser = "settings.shell.group.browser",
 	Devices = "settings.shell.group.devices",
@@ -186,6 +188,7 @@ local GROUP_KEYS: { [string]: string } = {
 	Customize = "settings.shell.group.customize",
 	Plugins = "settings.shell.group.plugins",
 }
+local BUILTIN_GROUPS = { "App", "Agents", "Code", "Customize", "Account" }
 local function title_of(id: string, title: string): string
 	local known = TITLE_KEYS[id]
 	return if known and known[1] == title then ui.t(known[2]):get() else title
@@ -363,38 +366,30 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 					if not grouped then
 						table.insert(out, { heading = ui.t("settings.shell.heading"):get() })
 					end
-					local last: string? = nil
-					-- Those that come and go (plugins' pages), under their own
-					-- headings: ahead of the "Zeron" group (About and updates
-					-- stay last), or at the end where there's none.
-					local extras_in = false
-					local function add_extras()
-						if extras_in then
-							return
+					local buckets: { [string]: { Page } } = {}
+					local groups = table.clone(BUILTIN_GROUPS)
+					local function collect(page: Page)
+						local group = page.group or ""
+						if not buckets[group] then
+							buckets[group] = {}
+							if not table.find(groups, group) then table.insert(groups, group) end
 						end
-						extras_in = true
-						for _, page in extra_pages() do
-							if page.group and page.group ~= last then
-								table.insert(out, { heading = group_of(page.group) })
-							end
-							last = page.group
-							table.insert(out, { value = page.id, label = title_of(page.id, page.title), icon = page.icon, tile = page.tile, class = "settings-nav-row" })
-						end
+						table.insert(buckets[group], page)
 					end
 					for _, id in order:get() do
 						local page = pages[id]
-						if page then
-							if page.group == EXTRAS_BEFORE then
-								add_extras()
+						if page then collect(page) end
+					end
+					for _, page in extra_pages() do collect(page) end
+					for _, group in groups do
+						local list = buckets[group]
+						if list then
+							if group ~= "" then table.insert(out, { heading = group_of(group) }) end
+							for _, page in list do
+								table.insert(out, { value = page.id, label = title_of(page.id, page.title), icon = page.icon, tile = page.tile, class = "settings-nav-row" })
 							end
-							if page.group and page.group ~= last then
-								table.insert(out, { heading = group_of(page.group) })
-							end
-							last = page.group
-							table.insert(out, { value = id, label = title_of(id, page.title), icon = page.icon, class = "settings-nav-row" })
 						end
 					end
-					add_extras()
 					return out
 				end,
 				head = if head then head() elseif inset then SidebarHeader { id = "settings-sidebar-heading", title = ui.t("settings.shell.heading") } else nil,
@@ -426,6 +421,7 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 			-- bar does that.)
 			if inset then nil else ui.div { id = "settings-drag", h = TITLE_H, w_full = true, shrink = 0, window_drag = true },
 			ui.scroll {
+				id = "settings-page-scroll",
 				w_full = true,
 				grow = 1,
 				min_h = 0,

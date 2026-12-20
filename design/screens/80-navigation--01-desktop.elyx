@@ -1,0 +1,13 @@
+use "../../apps/zgx/fonts/Geist.ttf"
+use "../../apps/zgx/fonts/Geist-SemiBold.ttf"
+import "./theme.elyx" as theme
+import "./shell.elyx" as shell
+
+export screen = frame {
+  width: 399px, height: 903px, fill: theme.colors.window,
+  children: [label1, part2],
+  label1 = text {left: 30px, top: 24px, contents: "Project navigation", font-size: 18, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  part2 = frame : shell.navigation {left: 30px, top: 68px}
+}
+
+

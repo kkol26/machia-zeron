@@ -238,7 +238,7 @@ end)
 test("taskboard orchestrator uses configured model and updates when Model Settings changes", function()
 	local app = open_taskboard()
 	app:resize(1650, 860)
-	app:set_state("chat.catalog", {
+	local task_catalog = {
 		state = "ready",
 		harnesses = { { id = "codex", label = "Codex", mark = "openai" } },
 		models = {
@@ -255,7 +255,9 @@ test("taskboard orchestrator uses configured model and updates when Model Settin
 				efforts = { { value = "medium", label = "Medium" }, { value = "high", label = "High" } },
 			},
 		},
-	})
+	}
+	app:set_state("chat.local_catalog", task_catalog)
+	app:set_state("chat.catalog", task_catalog)
 	app:set_state("shell_workspace_project_model_prefs", {
 		atlas = {
 			slots = {
@@ -525,5 +527,207 @@ test("focused taskboard renders the real worker chat and composer when an attemp
 	app:frames(15)
 	expect(app:has("#task-focus-chat-header")).to_be(false)
 	expect(app:state("split_lanes")["task-focus-worker-1"]).to_be_nil()
+	expect(app:error()).to_be_nil()
+end)
+
+test("workflow stage tabs switch traces while comparison stays task-wide", function()
+	local app = open_taskboard()
+	app:resize(1800, 900)
+	local function stage(id, name, kind)
+		return { id = id, name = name, kind = kind, models = {} }
+	end
+	local function attempt(id, label, track, chat, stage_id)
+		return {
+			id = id, label = label, workflowTrackId = track, status = "passed", generation = 1,
+			baseRevision = "1234567", candidateRevision = "abcdef0",
+			implementer = { harness = "codex", model = "gpt" },
+			stageTraces = { [stage_id] = { agents = { { chatId = chat, model = { harness = "codex", model = "gpt" } } } } },
+		}
+	end
+	local design = { stage("plan", "Prototype", "work"), stage("implementation", "Implement", "work"), stage("qa", "Visual QA", "check") }
+	local code = { stage("patch", "Write patch", "work"), stage("test", "Build & test", "check"), stage("feedback", "Agent feedback", "review") }
+	local task = {
+		id = "stage-tabs", projectId = "atlas", originChatId = "a2", title = "Stage tabs", goal = "Exercise the task workflow.",
+		status = { kind = "needsHumanReview" }, version = 2, attemptGeneration = 1,
+		execution = { kind = "single", implementer = { harness = "codex", model = "gpt" } },
+		sdlcStages = design,
+		sdlcTracks = { { id = 1, name = "Design-first", stages = design }, { id = 2, name = "Code-first", stages = code } },
+		attempts = {
+			attempt("illustrated", "Illustrated", 1, "trace-illustrated", "implementation"),
+			attempt("minimal", "Minimal", 1, "trace-minimal", "implementation"),
+			attempt("inline", "Inline", 2, "trace-inline-feedback", "feedback"),
+		},
+	}
+	local chats = {}
+	for _, id in { "trace-illustrated", "trace-minimal", "trace-inline-feedback" } do
+		chats[id] = {
+			session = { id = id, project = "atlas", device = "mac", state = "ready", title = id },
+			messages = { { id = "turn-" .. id, role = "assistant", text = "Message from " .. id } },
+		}
+	end
+	app:set_state("fixture.chats", chats)
+	app:set_state("tasks.pool", { projectId = "atlas", conflicts = {}, tasks = { task } })
+	app:frames(20)
+	app:click("#task-card-stage-tabs")
+	app:frames(25)
+	expect(app:has('role:tab "Prototype"')).to_be(true)
+	expect(app:has('"Message from trace-illustrated"')).to_be(true)
+	expect(app:has("#task-stage-revision")).to_be(true)
+	app:click('role:tab "Minimal"')
+	app:frames(20)
+	expect(app:has('"Message from trace-minimal"')).to_be(true)
+	app:click("#task-compare")
+	app:frames(10)
+	app:click("#task-compare-minimal")
+	app:frames(10)
+	expect(app:has("#task-confirm-implementation")).to_be(true)
+	expect(app:has('#task-focus-chat-header >> #task-compare')).to_be(true)
+	expect(app:has('#task-focus-chat-header >> #task-focus-chat-options')).to_be(true)
+	expect(app:has('#task-focus-chat-switcher')).to_be(false)
+	app:click('role:button "Workflow track"')
+	app:frames(10)
+	app:click('role:menuitem "Code-first"')
+	app:frames(15)
+	expect(app:has('role:tab "Prototype"')).to_be(false)
+	expect(app:has('role:tab "Write patch"')).to_be(true)
+	expect(app:has("#task-compare-inline")).to_be(true)
+	expect(app:has('#task-confirm-implementation >> "Use Minimal"')).to_be(true)
+	app:click('role:tab "Agent feedback"')
+	app:frames(20)
+	expect(app:has('"Message from trace-inline-feedback"')).to_be(true)
+	expect(app:has("#lane-composer-task-focus-trace-inline-feedback")).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+test("chat Tasks opens only work from the originating conversation in its side pane", function()
+	local app = open_taskboard()
+	app:resize(1650, 860)
+	app:click("#tasks-chat-manager")
+	app:frames(60)
+	local chat = "project-orchestrator-atlas"
+	local function task(id, origin, status)
+		return {
+			id = id, originChatId = origin, projectId = "atlas", title = id, goal = id,
+			status = { kind = status },
+			execution = { kind = "single", implementer = { harness = "codex", model = "gpt" } },
+			sdlcStages = { { id = "prototype", name = "Prototype", kind = "work", models = {} } },
+		}
+	end
+	app:set_state("tasks.project_pools", { atlas = { projectId = "atlas", conflicts = {}, tasks = {
+		task("chat-running", chat, "inProgress"),
+		task("chat-proposed", chat, "proposed"),
+		task("other-running", "a2", "inProgress"),
+	} } })
+	app:click('role:button "Add workspace tool"')
+	app:frames(15)
+	app:click('role:option "Tasks"')
+	app:frames(25)
+	expect(app:has("#chat-tasks-pane")).to_be(true)
+	expect(app:has("#chat-task-chat-running")).to_be(true)
+	expect(app:has("#chat-task-chat-proposed")).to_be(false)
+	expect(app:has("#chat-task-other-running")).to_be(false)
+	app:click("#chat-task-chat-running")
+	app:frames(20)
+	expect(app:has('#chat-tasks-pane >> role:tab "Prototype"')).to_be(true)
+	expect(app:has("#chat-composer")).to_be(true)
+	expect(app:state("shell_route_path")).to_be("/session/" .. chat)
+	app:click("#chat-tasks-back")
+	app:frames(15)
+	expect(app:has("#chat-task-chat-running")).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+test("taskboard keeps verification and delivery separate for the selected revision", function()
+	local app = open_taskboard()
+	app:resize(1800, 900)
+	local function show(verified: boolean)
+		app:set_state("tasks.pool", {
+			projectId = "atlas", conflicts = {},
+			tasks = { {
+				id = "candidate", projectId = "atlas", originChatId = "a2", version = if verified then 2 else 1,
+				title = "Add field", goal = "Include a field", domain = "general",
+				status = { kind = "needsHumanReview" }, selectedAttemptId = "a", selectedCandidateRevision = "abcd123",
+				execution = { kind = "single", implementer = { harness = "codex", model = "gpt" } },
+				verification = { commands = { "cargo test" } },
+				sdlcStages = {
+					{ id = "implementation", kind = "work", name = "Implementation", models = {} },
+					{ id = "check", kind = "check", name = "Tests", commands = { "cargo test" }, models = {} },
+				},
+				attempts = { { id = "a", ciResults = { { command = "cargo test", passed = true } }, status = "passed", baseRevision = "123abcd", candidateRevision = "abcd123",
+					verifiedVersion = if verified then 2 else nil, implementer = { harness = "codex", model = "gpt" } } },
+			} },
+		})
+		app:frames(20)
+	end
+	show(false)
+	app:click("#task-card-candidate")
+	app:frames(25)
+	expect(app:has('role:button "Verify candidate"')).to_be(true)
+	expect(app:has('role:button "Approve and integrate"')).to_be(false)
+	app:click('role:button "Verify candidate"')
+	app:frames(10)
+	expect(app:state("calls")).to_contain("delivery:candidate:abcd123:1:false:cargo test")
+	show(true)
+	expect(app:has('role:button "Approve and integrate"')).to_be(true)
+	app:click('role:button "Approve and integrate"')
+	app:frames(10)
+	expect(app:state("calls")).to_contain("delivery:candidate:abcd123:2:true:cargo test")
+	app:click('role:button "Project context"')
+	app:frames(15)
+	expect(app:has('"Use main for delivery"')).to_be(true)
+	app:click('role:button "Pin first"')
+	app:frames(8)
+	expect(app:has('role:button "Unpin"')).to_be(true)
+	app:click('role:button "Exclude from assignment"')
+	app:frames(8)
+	expect(app:state("calls")).to_contain("decisions:candidate:d1:exclude")
+	expect(app:has('role:button "Include in next assignment"')).to_be(true)
+	app:click('role:button "Preview assignment decisions"')
+	app:frames(8)
+	expect(app:has('"0 included · 1 omitted · 0 of 8192 bytes"')).to_be(true)
+	app:click('role:button "Preview assignment decisions"')
+	app:frames(8)
+	expect(app:has('role:button "Build and launch"')).to_be(true)
+	app:click('role:button "Save workflow"')
+	app:frames(10)
+	expect(app:state("calls")).to_contain("workflow:Add field:cargo test")
+	app:click('role:button "Build and launch"')
+	app:frames(12)
+	app:type('role:textbox "Control name or view (optional)"', "Submit")
+	app:type('role:textbox "View, steps and requested correction"', "Fix button")
+	app:click('role:button "Request correction"')
+	app:frames(8)
+	expect(app:state("calls")).to_contain("preview:candidate:correct:run-local:abcd123:Control or view: Submit\nFix button")
+	app:click('role:button "Stop preview"')
+	app:frames(8)
+	expect(app:state("calls")).to_contain("preview:candidate:stop:run-local:abcd123")
+	app:click('role:button "List local previews"')
+	app:frames(10)
+	app:click('role:button "Stop 12345678"')
+	app:frames(10)
+	expect(app:state("calls")).to_contain("preview:candidate:stop:run-old:123456789")
+	expect(app:has('role:button "Stop 12345678"')).to_be(false)
+	expect(app:error()).to_be_nil()
+end)
+
+test("taskboard summary flags affected paths without opening a worker", function()
+	local app = open_taskboard()
+	app:resize(1800, 900)
+	app:set_state("tasks.pool", { projectId = "atlas", conflicts = {}, tasks = { {
+		id = "report", projectId = "atlas", originChatId = "a2",
+		title = "Review this change", goal = "Read the model", domain = "general",
+		expectedPaths = { "src/model.rs" }, status = { kind = "completed" },
+		execution = { kind = "single", implementer = { harness = "codex", model = "gpt" } },
+	} } })
+	app:frames(12)
+	app:click("#tasks-view-summary")
+	app:frames(20)
+	app:set_state("files.git", { ["tasks:atlas"] = { ["src/model.rs"] = "modified" } })
+	app:frames(10)
+	expect(app:has('#task-summary >> "completed · Review local changes to src/model.rs"')).to_be(true)
+	app:set_state("files.git", { ["tasks:atlas"] = {} })
+	app:frames(10)
+	expect(app:has('#task-summary >> "No local changes"')).to_be(true)
+	expect(app:has("#task-focus-chat-header")).to_be(false)
 	expect(app:error()).to_be_nil()
 end)

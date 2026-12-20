@@ -114,6 +114,8 @@ end
 -- a menu row. `tall`: it grows past a row (a description under it).
 function M.look(props: { [any]: any }, tall: boolean?): { [any]: any }
 	props.w_full = true
+	props.mx = props.mx or 0
+	props.my = props.my or 0
 	props.px = "$space.2"
 	props.gap = "$space.2"
 	props.rounded = M.row_radius()
@@ -121,6 +123,7 @@ function M.look(props: { [any]: any }, tall: boolean?): { [any]: any }
 		props.py = "$space.2"
 		props.items = props.items or "start"
 	else
+		props.py = props.py or 0
 		props.h = props.h or "$zeron.menu.row"
 		props.items = props.items or "center"
 	end

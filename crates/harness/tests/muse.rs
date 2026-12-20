@@ -219,6 +219,7 @@ async fn a_turn_streams_text_and_usage_then_ends_on_turn_completed() {
     assert!(events.iter().any(|e| matches!(
         e,
         AgentEvent::Usage {
+            cached_input_tokens: None,
             input_tokens: 32350,
             output_tokens: 24
         }
@@ -227,7 +228,8 @@ async fn a_turn_streams_text_and_usage_then_ends_on_turn_completed() {
         e,
         AgentEvent::ContextUsage {
             tokens: Some(32374),
-            window: Some(1007997)
+            window: Some(1007997),
+            last_call: None,
         }
     )));
     // The account's subscription meters, from `usage/changed` (hand-added to

@@ -3,11 +3,16 @@ local locale = require("@ds/locale")
 local toast = require("@ds/toast")
 local sessions = require("@account/sessions")
 local auth = require("@account/auth")
+local tool_settings = require("@app/screens/settings/project_tool_page")
 
 type Bot = { id: string, name: string, harness: string, archived: boolean, project: string? }
 type BotChat = { id: string, name: string, harness: string, cwd: string, project: string? }
 type BotEditor = { name: string, harness: string, role: string, memory: string, workflow: string, project: string? }
 local M = {}
+local agents = {
+	{ value = "codex", label = "Codex" },
+	{ value = "claude-code", label = "Claude Code" },
+}
 
 local function label(key: string): string | Message
 	return locale.t("shell.bots." .. key)
@@ -263,6 +268,31 @@ local function chats(id: string): { sessions.Chat }
 	return result
 end
 
+local function row_details(id: string, signal: State<Bot>, chat_row: (() -> sessions.Chat) -> Node): Node
+	return ui.presence(function() return expanded:get() == id end, function(open): Node
+		if not open then return ui.div {} end
+		return ui.column {
+			w_full = true,
+			pl = "$space.4",
+			ui.each(ui.computed(function(): { sessions.Chat } return chats(id) end), function(_chat: sessions.Chat, _index: number, current: State<sessions.Chat>): Node
+				return chat_row(function(): sessions.Chat return current:get() end)
+			end, { key = function(chat: sessions.Chat): string return chat.id end, w_full = true }),
+			ui.row {
+				gap = "$space.2",
+				chip("open_folder", "folder", function()
+					ui.call("bots.open_folder", { id = id }):after(function() end, fail)
+				end),
+				ui.presence(function(): boolean return signal:get().archived end, function(archived): Node
+					return chip(if archived then "restore" else "archive", if archived then "archive-up-minimalistic" else "archive-minimalistic",
+						function()
+							ui.call("bots.archive", { id = id, archived = not archived }):after(function() end, fail)
+						end)
+				end),
+			},
+		}
+	end, { w_full = true })
+end
+
 local function row(bot: Bot, signal: State<Bot>, chat_row: (() -> sessions.Chat) -> Node, open_session: (string) -> ()): Node
 	local id = bot.id
 	local function is_open(): boolean return expanded:get() == id end
@@ -297,55 +327,72 @@ local function row(bot: Bot, signal: State<Bot>, chat_row: (() -> sessions.Chat)
 			ui.show(function(): boolean return not signal:get().archived end,
 				chip("new_chat", "pen-new-square", function() start(id, open_session) end, "workspace-bot-chat-" .. id)),
 		},
-		ui.presence(is_open, function(open): Node
-			if not open then return ui.div {} end
-			return ui.column {
-				w_full = true,
-				pl = "$space.4",
-				ui.each(ui.computed(function(): { sessions.Chat } return chats(id) end), function(_chat: sessions.Chat, _index: number, current: State<sessions.Chat>): Node
-					return chat_row(function(): sessions.Chat return current:get() end)
-				end, { key = function(chat: sessions.Chat): string return chat.id end, w_full = true }),
-				ui.row {
-					gap = "$space.2",
-					chip("open_folder", "folder", function()
-						ui.call("bots.open_folder", { id = id }):after(function() end, fail)
-					end),
-					ui.presence(function(): boolean return signal:get().archived end, function(archived): Node
-						return chip(if archived then "restore" else "archive", if archived then "archive-up-minimalistic" else "archive-minimalistic",
-							function()
-								ui.call("bots.archive", { id = id, archived = not archived }):after(function() end, fail)
-							end)
-					end),
-				},
-			}
-		end, { w_full = true }),
+		row_details(id, signal, chat_row),
 	}
 end
 
-function M.body(open: State<boolean>, chat_row: (() -> sessions.Chat) -> Node, open_session: (string) -> (), project: string?): Node
+local function settings_row(bot: Bot, signal: State<Bot>, chat_row: (() -> sessions.Chat) -> Node, open_session: (string) -> ()): Node
+	local id = bot.id
+	return ui.column {
+		id = "workspace-bot-" .. id,
+		w_full = true,
+		ds.Settings.Row {
+			icon = "bot",
+			label = function() return signal:get().name end,
+			description = function()
+				local agent = signal:get().harness
+				for _, option in agents do
+					if option.value == agent then return option.label end
+				end
+				return agent
+			end,
+			control = ui.row {
+				gap = "$space.1", items = "center",
+				chip("chats", "chat-round-line", function()
+					expanded:set(if expanded:peek() == id then nil else id)
+				end),
+				ui.show(function() return not signal:get().archived end,
+					chip("new_chat", "pen-new-square", function() start(id, open_session) end, "workspace-bot-chat-" .. id)),
+				ds.Button {
+					id = "workspace-bot-edit-" .. id, size = "sm", tone = "secondary",
+					on_click = function() edit(id) end,
+					ui.text { ui.t("common.edit") },
+				},
+			},
+		},
+		row_details(id, signal, chat_row),
+	}
+end
+
+function M.body(open: State<boolean>?, chat_row: (() -> sessions.Chat) -> Node, open_session: (string) -> (), project: string?, query: State<string>?): Node
 	local displayed = ui.computed(function(): { Bot }
+		local search = tool_settings.query(query)
 		local result = {}
 		for _, bot in rows:get() do
-			if bot.project == project and (show_archived:get() or not bot.archived) then
+			if bot.project == project and (show_archived:get() or not bot.archived)
+				and tool_settings.matches(bot.name, search) then
 				table.insert(result, bot)
 			end
 		end
 		return result
 	end)
-	return ui.show(open, ui.column {
+	local function render_row(bot: Bot, _index: number, signal: State<Bot>): Node
+		return if open then row(bot, signal, chat_row, open_session) else settings_row(bot, signal, chat_row, open_session)
+	end
+	local options = { key = function(bot: Bot): string return bot.id end, w_full = true }
+	local function empty_message(): string
+		if load_error:get() then return locale.s("shell.bots.load_failed") end
+		if tool_settings.query(query) ~= "" then return locale.s("shell.workspace.tool_search_empty") end
+		return locale.s(if project then "shell.bots.no_project_bots" else "shell.workspace.no_bots")
+	end
+	local content = ui.column {
 		id = if project then "workspace-project-bots-content" else "workspace-bots-content",
 		w_full = true,
 		gap = "$space.1",
-		ui.show(function(): boolean return #displayed:get() == 0 end, ui.text {
-			function(): string
-				if load_error:get() then return locale.s("shell.bots.load_failed") end
-				return locale.s(if project then "shell.bots.no_project_bots" else "shell.workspace.no_bots")
-			end,
-			px = "$space.2",
-			text_size = "$font.size.xs",
-			color = "$text.tertiary",
-			wrap = true,
-		}),
+		ui.show(function(): boolean return #displayed:get() == 0 end,
+			if open then ui.text {
+				empty_message, px = "$space.2", text_size = "$font.size.xs", color = "$text.tertiary", wrap = true,
+			} else ds.EmptyState { icon = "bot", size = "sm", title = empty_message }),
 		ui.show(function(): boolean return host_missing:get() or (project ~= nil and not projects_supported:get()) end, ui.text {
 			label("host_missing"),
 			px = "$space.2",
@@ -353,9 +400,7 @@ function M.body(open: State<boolean>, chat_row: (() -> sessions.Chat) -> Node, o
 			color = "$text.tertiary",
 			wrap = true,
 		}),
-		ui.each(displayed, function(bot: Bot, _index: number, signal: State<Bot>): Node
-			return row(bot, signal, chat_row, open_session)
-		end, { key = function(bot: Bot): string return bot.id end, w_full = true }),
+		if open then ui.each(displayed, render_row, options) else ds.Settings.Each(displayed, render_row, options),
 		ui.show(function(): boolean
 			for _, bot in rows:get() do
 				if bot.project == project and bot.archived then return true end
@@ -369,7 +414,8 @@ function M.body(open: State<boolean>, chat_row: (() -> sessions.Chat) -> Node, o
 				return locale.s(if show_archived:get() then "shell.bots.hide_archived" else "shell.bots.show_archived")
 			end },
 		}),
-	})
+	}
+	return if open then ui.show(open, content) else content
 end
 
 function M.dialog(): Node
@@ -397,7 +443,7 @@ function M.dialog(): Node
 				ds.Select {
 					label = label("agent"),
 					value = harness,
-					options = { { value = "codex", label = "Codex" }, { value = "claude-code", label = "Claude Code" } },
+					options = agents,
 				},
 				ds.TextArea { value = role, label = label("role"), rows = 2, max_rows = 6, w_full = true },
 				ds.TextArea { value = memory, label = label("memory"), rows = 2, max_rows = 6, w_full = true },

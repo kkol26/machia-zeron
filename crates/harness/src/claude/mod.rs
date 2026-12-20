@@ -1685,6 +1685,9 @@ async fn run_session(session: Session) {
         turn,
     } = controls;
     let request_input = Arc::new(request_input);
+    let mut context_reports = turn.serve_context_reports();
+    let mut report_id = 0u64;
+    let mut pending_report: Option<(String, crate::ContextReportReply)> = None;
 
     let mut pending_steers = std::collections::VecDeque::new();
     let mut reconfigures = 0u64;
@@ -1824,6 +1827,18 @@ async fn run_session(session: Session) {
         }
         let tail_at = tail.as_ref().and_then(ForkTail::next_read);
         tokio::select! {
+            Some(reply) = context_reports.recv(), if !interrupted => {
+                if pending_report.as_ref().is_some_and(|(_, prior)| !prior.is_closed()) {
+                    let _ = reply.send(None);
+                } else if !reply.is_closed() {
+                    report_id += 1;
+                    let id = format!("zeron_context_{report_id}");
+                    // A read belongs to this process, so it must not be replayed on restore.
+                    if stdin.tx.send(StdinMsg::Line(wire::context_report_request_line(&id))).is_ok() {
+                        pending_report = Some((id, reply));
+                    }
+                }
+            },
             line = stdout_lines.next_line() => match line {
                 Ok(Some(line)) => {
                     let line = line.trim();
@@ -1864,6 +1879,14 @@ async fn run_session(session: Session) {
                     }
                     if let Frame::ControlResponse(response) = &frame {
                         let response = &response.response;
+                        if response.request_id.starts_with("zeron_context_") {
+                            if pending_report.as_ref().is_some_and(|(id, _)| id == &response.request_id)
+                                && let Some((_, reply)) = pending_report.take()
+                            {
+                                let _ = reply.send(response.context_report());
+                            }
+                            continue;
+                        }
                         if stopping.as_deref() == Some(response.request_id.as_str()) {
                             stop_settle_at = Some(tokio::time::Instant::now() + STOP_SETTLE);
                         }

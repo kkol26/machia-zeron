@@ -89,12 +89,14 @@ impl Normalizer {
                     let n = |key| usage[key].as_u64().unwrap_or(0);
                     let input = n("input") + n("cacheRead") + n("cacheWrite");
                     events.push(AgentEvent::Usage {
+                        cached_input_tokens: usage["cacheRead"].as_u64(),
                         input_tokens: input,
                         output_tokens: n("output"),
                     });
                     events.push(AgentEvent::ContextUsage {
                         tokens: Some(input + n("output")),
                         window: self.window,
+                        last_call: None,
                     });
                 }
             }
@@ -154,6 +156,7 @@ impl Normalizer {
                     events.push(AgentEvent::ContextUsage {
                         tokens: Some(tokens),
                         window: self.window,
+                        last_call: None,
                     });
                 }
             }

@@ -1603,7 +1603,10 @@ impl Sessions {
         // (The caller's id, where its tab shows "Forking…" first: the same id
         // tried again is the same fork.)
         let id = field("id").filter(|id| plain_id(id)).unwrap_or_else(new_id);
-        let params = fork_params(&self.chats.borrow(), &id, &source, field("parent").as_deref());
+        let mut params = fork_params(&self.chats.borrow(), &id, &source, field("parent").as_deref());
+        if let Some(candidate) = args.field("taskCandidate") {
+            params["taskCandidate"] = crate::plugins::value_json(candidate);
+        }
         engine::get().call("ForkSideChat", params).await?;
         Ok(Value::from(id.as_str()))
     }

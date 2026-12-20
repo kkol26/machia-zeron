@@ -21,9 +21,12 @@ library.read = function()
 	return {
 		{ id = "brief", name = "Project brief", kind = "document", source = "created", chat = "b1", chat_title = "Fix the build", created = 2 },
 		{ id = "notes", name = "Research notes", kind = "pdf", source = "attached", chat = "a1", chat_title = "Research", created = 1 },
+		{ id = "release-input", name = "Release source notes", kind = "pdf", source = "attached", chat = "b1", chat_title = "Ship the release", created = 0 },
 	}
 end
 library.scan = function() end
+local opened_artifact = ui.state("fixture_opened_artifact", "")
+library.open = function(id: string) opened_artifact:set(id) end
 
 local workspace = require("@app/screens/shell/view")
 workspace.project:set("atlas")
@@ -237,6 +240,9 @@ local function settle(value: any): any
 		end,
 	}
 end
+library.preview = function(id: string)
+	return settle({ path = id .. ".md", state = "ready", text = "# Release snapshot contents" })
+end
 local README = { name = "README.md", path = "README.md", dir = false, kind = "file", size = 7, ignored = false, readonly = false, rev = "r1" }
 for name, f in files_api do
 	if type(f) == "function" then
@@ -281,6 +287,10 @@ for name, f in chat_store do
 end
 -- (Its open chat shown as the host's chats have it, above.)
 chat_store.open = open_store
+chat_store.context_report = function(id: string): any
+	local chat = fixture_chats:peek()[id]
+	return settle(if chat then chat.context_report else nil)
+end
 -- A message sent, answered as the host would (taken); each kept in
 -- `fixture_sent`, for a test to read.
 local sent = ui.state("fixture_sent", {} :: { any })
@@ -385,6 +395,83 @@ local function note(what: string)
 	calls:set(table.concat(said, ","))
 end
 local fixture_tasks = require("@account/tasks")
+fixture_tasks.watch = function() end
+fixture_tasks.project_token_usage = function(project_id)
+	return { after = function(_, resolve)
+		resolve(if project_id == "atlas" then {
+			{ title = "Fix the build", usage = { inputTokens = 1200, outputTokens = 300, cachedInputTokens = 400 } },
+			{ title = "Review the changes", usage = { inputTokens = 700, outputTokens = 200 } },
+		} else {})
+	end }
+end
+local fixture_rules: { [string]: any } = {}
+fixture_tasks.load_rules = function(project_id)
+	return { after = function(_, resolve)
+		resolve(fixture_rules[project_id] or {
+			architectureInvariants = "Keep APIs compatible.", ciCommands = { "test" }, protectedPaths = { "secrets" },
+		})
+	end }
+end
+fixture_tasks.save_rules = function(project_id, rules)
+	return { after = function(_, resolve)
+		assert(rules.ciCommands[1] == "test" and rules.protectedPaths[1] == "secrets")
+		fixture_rules[project_id] = rules
+		resolve(rules)
+	end }
+end
+fixture_tasks.load_settings = function()
+	return { after = function(_, resolve) resolve(fixture_tasks.settings:peek()) end }
+end
+fixture_tasks.set_execution_default = function(project_id, field, value)
+	return { after = function(_, resolve)
+		local settings = table.clone(fixture_tasks.settings:peek())
+		local previous = settings.execution or {}
+		local execution = { global = table.clone(previous.global or {}), perProject = table.clone(previous.perProject or {}) }
+		if project_id then
+			local project = table.clone(execution.perProject[project_id] or {})
+			project[field] = value
+			execution.perProject[project_id] = project
+		else
+			execution.global[field] = value
+		end
+		settings.execution = execution
+		fixture_tasks.settings:set(settings)
+		resolve(settings)
+	end }
+end
+fixture_tasks.decisions = function(req)
+	return { after = function(_, resolve)
+		note(`decisions:{req.taskId}:{req.decisionId or ""}:{req.placement or ""}`)
+		resolve({ { id = "d1", placement = req.placement, text = "Use main for delivery", sourceChat = "a2" } })
+	end }
+end
+fixture_tasks.preview = function(req)
+	return { after = function(_, resolve)
+		note(`preview:{req.taskId}:{req.action}:{req.runId or ""}:{req.revision}:{req.feedback or ""}`)
+		local current = { runId = "run-local", revision = "abcd123", message = "Preview ready", active = true }
+		resolve({ runs = { current, { runId = "run-old", revision = "123456789", message = "Running", active = req.runId ~= "run-old" } } })
+	end }
+end
+fixture_tasks.save_settings = function(settings)
+	return { after = function(_, resolve)
+		local atlas = (settings.perProject or {}).atlas
+		local workflows = if atlas then atlas.workflows else nil
+		local saved = if workflows then workflows[#workflows] else nil
+		local track = if saved and saved.tracks then saved.tracks[1] else nil
+		local stage = if track and track.sdlcPipeline then track.sdlcPipeline[2] else nil
+		if stage and stage.commands then
+			note(`workflow:{saved.name}:{stage.commands[1]}`)
+		end
+		fixture_tasks.settings:set(settings)
+		resolve(settings)
+	end }
+end
+fixture_tasks.deliver = function(req)
+	return { after = function(_, resolve)
+		note(`delivery:{req.taskId}:{req.revision}:{req.expectedVersion}:{tostring(req.integrate)}:{table.concat(req.commands, ",")}`)
+		resolve({})
+	end }
+end
 fixture_tasks.approve_proposal = function(project_id, proposal_id, task_ids, remember)
 	return { after = function(_, resolve)
 		note(`approve-task:{project_id}:{proposal_id or ""}:{table.concat(task_ids or {}, ",")}:{tostring(remember == true)}`)

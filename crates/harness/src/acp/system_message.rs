@@ -253,8 +253,10 @@ mod tests {
             AgentEvent::ContextUsage {
                 tokens: Some(42),
                 window: Some(1000),
+                last_call: None,
             },
             AgentEvent::Usage {
+                cached_input_tokens: None,
                 input_tokens: 42,
                 output_tokens: 10,
             },

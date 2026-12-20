@@ -354,6 +354,7 @@ async fn happy_path_maps_deltas_items_usage_and_done() {
             matches!(
                 e,
                 AgentEvent::Usage {
+                    cached_input_tokens: None,
                     input_tokens: 42,
                     output_tokens: 7
                 }

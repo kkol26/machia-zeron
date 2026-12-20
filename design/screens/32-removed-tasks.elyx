@@ -1,0 +1,52 @@
+use "../../apps/zgx/fonts/Geist.ttf"
+use "../../apps/zgx/fonts/Geist-SemiBold.ttf"
+import "./theme.elyx" as theme
+import "../../apps/zgx/ui/assets/icons/ui/check.svg" as svgcheck
+import "../../apps/zgx/ui/assets/icons/ui/check-circle.svg" as svgcheckcircle
+import "../../apps/zgx/ui/assets/icons/ui/search.svg" as svgsearch
+
+export filter = frame {
+  left: 0px, top: 0px, width: 252px, height: 162px, fill: theme.colors.card,
+  children: [label1, label2, label3, glyph4, label5],
+  label1 = text {left: 17px, top: 14px, contents: "Task visibility", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.muted},
+  label2 = text {left: 18px, top: 54px, contents: "On board", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  label3 = text {left: 18px, top: 90px, contents: "Removed", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  glyph4 = asset {left: 220px, top: 91px, width: 15px, height: 15px, contents: svgcheck, fill: theme.colors.selected},
+  label5 = text {left: 18px, top: 126px, contents: "All tasks", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink}
+}
+
+export removed = frame {
+  left: 0px, top: 480px, width: 400px, height: 193px, fill: theme.colors.card,
+  children: [label6, surface7, label8, label9, surface10, label11, surface12, label13],
+  label6 = text {left: 17px, top: 17px, contents: "A   Expose task revision", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  surface7 = frame {left: 300px, top: 15px, width: 61.4px, height: 23px, fill: theme.colors.control, corner-radius: 5px},
+  label8 = text {left: 309px, top: 19px, contents: "Removed", font-size: 11, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.muted},
+  label9 = text {left: 17px, top: 52px, contents: "Completed   ·   83bd104   ·   main unchanged", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface10 = frame {left: 17px, top: 87px, width: 366px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label11 = text {left: 17px, top: 107px, contents: "Restoring visibility won’t start a new attempt.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface12 = frame {left: 17px, top: 143px, width: 141px, height: 32px, fill: theme.colors.primary, corner-radius: 6px},
+  label13 = text {left: 29px, top: 151px, contents: "Restore to board", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.onPrimary}
+}
+
+export restored = frame {
+  left: 0px, top: 960px, width: 400px, height: 150px, fill: theme.colors.card,
+  children: [label14, surface15, label16, label17, surface18, glyph19, label20],
+  label14 = text {left: 17px, top: 17px, contents: "A   Expose task revision", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  surface15 = frame {left: 300px, top: 15px, width: 67.6px, height: 23px, fill: theme.colors.control, corner-radius: 5px},
+  label16 = text {left: 309px, top: 19px, contents: "On board", font-size: 11, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.muted},
+  label17 = text {left: 17px, top: 52px, contents: "Completed   ·   83bd104   ·   main unchanged", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface18 = frame {left: 17px, top: 87px, width: 366px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph19 = asset {left: 17px, top: 111px, width: 16px, height: 16px, contents: svgcheckcircle, fill: theme.colors.success},
+  label20 = text {left: 40px, top: 110px, contents: "Restored to Done. No work was started.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.success}
+}
+
+export noResults = frame {
+  left: 0px, top: 1440px, width: 400px, height: 150px, fill: theme.colors.card,
+  children: [surface21, surface22, glyph23, label24, label25, label26],
+  surface21 = frame {left: 16px, top: 16px, width: 368px, height: 36px, fill: theme.colors.edge, corner-radius: 7px},
+  surface22 = frame {left: 17px, top: 17px, width: 366px, height: 34px, fill: theme.colors.workspace, corner-radius: 6px},
+  glyph23 = asset {left: 28px, top: 26px, width: 16px, height: 16px, contents: svgsearch, fill: theme.colors.ink},
+  label24 = text {left: 51px, top: 25px, contents: "release notes", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  label25 = text {left: 18px, top: 77px, contents: "No removed tasks match this search.", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label26 = text {left: 18px, top: 112px, contents: "Clear search", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.selected}
+}

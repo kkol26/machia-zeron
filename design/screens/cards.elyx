@@ -1,0 +1,86 @@
+use "../../apps/zgx/fonts/Geist.ttf"
+use "../../apps/zgx/fonts/Geist-SemiBold.ttf"
+import "./theme.elyx" as theme
+import "../../apps/zgx/ui/assets/icons/ui/alt-arrow-down.svg" as svgaltarrowdown
+import "../../apps/zgx/ui/assets/icons/ui/checklist.svg" as svgchecklist
+import "../../apps/zgx/ui/assets/icons/ui/git-branch.svg" as svggitbranch
+import "../../apps/zgx/ui/assets/icons/ui/alt-arrow-right.svg" as svgaltarrowright
+import "../../apps/zgx/ui/assets/icons/ui/tuning.svg" as svgtuning
+import "../../apps/zgx/ui/assets/icons/ui/download.svg" as svgdownload
+
+export proposal = frame {
+  width: 760px, height: 470px, fill: theme.colors.workspace,
+  children: [surface1, label2, label3, surface4, surface5, glyph6, label7, surface8, surface9, glyph10, label11, surface12, surface13, glyph14, label15, surface16, surface17, glyph18, label19, label20, label21, surface22, surface23, glyph24, label25, surface26, surface27, glyph28, label29, surface30, surface31, glyph32, label33, label34, label35, surface36, surface37, glyph38, label39, surface40, surface41, glyph42, label43, surface44, surface45, glyph46, label47, label48, label49, surface50, surface51, glyph52, label53, surface54, surface55, glyph56, label57, glyph58, label59, glyph60, label61, glyph62, label63, surface64, surface65, label66, label67, surface68, label69],
+  surface1 = frame {left: 0px, top: 0px, width: 760px, height: 470px, fill: theme.colors.card, corner-radius: 8px},
+  label2 = text {left: 18px, top: 18px, contents: "Preview: improve empty states", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label3 = text {left: 18px, top: 39px, contents: "3 tasks · Needs your approval", font-size: 11, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface4 = frame {left: 344px, top: 21px, width: 220px, height: 28px, fill: theme.colors.edge, corner-radius: 5px},
+  surface5 = frame {left: 345px, top: 22px, width: 218px, height: 26px, fill: theme.colors.control, corner-radius: 4px},
+  glyph6 = asset {left: 541px, top: 28px, width: 14px, height: 14px, contents: svgaltarrowdown, fill: theme.colors.muted},
+  label7 = text {left: 361px, top: 27px, contents: "Default Verified", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  surface8 = frame {left: 572px, top: 21px, width: 86px, height: 28px, fill: theme.colors.edge, corner-radius: 5px},
+  surface9 = frame {left: 573px, top: 22px, width: 84px, height: 26px, fill: theme.colors.control, corner-radius: 4px},
+  glyph10 = asset {left: 579px, top: 28px, width: 14px, height: 14px, contents: svgchecklist, fill: theme.colors.muted},
+  label11 = text {left: 596px, top: 27px, contents: "Task board", font-size: 11, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  surface12 = frame {left: 666px, top: 21px, width: 77px, height: 28px, fill: theme.colors.edge, corner-radius: 5px},
+  surface13 = frame {left: 667px, top: 22px, width: 75px, height: 26px, fill: theme.colors.control, corner-radius: 4px},
+  glyph14 = asset {left: 673px, top: 28px, width: 14px, height: 14px, contents: svggitbranch, fill: theme.colors.muted},
+  label15 = text {left: 692px, top: 27px, contents: "Graph", font-size: 11, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  surface16 = frame {left: 17px, top: 65px, width: 726px, height: 96px, fill: theme.colors.row, corner-radius: 7px},
+  surface17 = frame {left: 17px, top: 65px, width: 726px, height: 34px, fill: theme.colors.hover, corner-radius: 6px},
+  glyph18 = asset {left: 31px, top: 76px, width: 12px, height: 12px, contents: svgaltarrowright, fill: theme.colors.muted},
+  label19 = text {left: 53px, top: 74px, contents: "1. Audit the current empty states", font-size: 11, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label20 = text {left: 53px, top: 108px, contents: "TASK SLANT", font-size: 10, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  label21 = text {left: 181px, top: 108px, contents: "WORKFLOW", font-size: 10, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface22 = frame {left: 52px, top: 124px, width: 120px, height: 28px, fill: theme.colors.edge, corner-radius: 5px},
+  surface23 = frame {left: 53px, top: 125px, width: 118px, height: 26px, fill: theme.colors.control, corner-radius: 4px},
+  glyph24 = asset {left: 149px, top: 131px, width: 14px, height: 14px, contents: svgaltarrowdown, fill: theme.colors.muted},
+  label25 = text {left: 69px, top: 130px, contents: "Infra", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  surface26 = frame {left: 180px, top: 124px, width: 190px, height: 28px, fill: theme.colors.edge, corner-radius: 5px},
+  surface27 = frame {left: 181px, top: 125px, width: 188px, height: 26px, fill: theme.colors.control, corner-radius: 4px},
+  glyph28 = asset {left: 347px, top: 131px, width: 14px, height: 14px, contents: svgaltarrowdown, fill: theme.colors.muted},
+  label29 = text {left: 197px, top: 130px, contents: "Default Verified", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  surface30 = frame {left: 17px, top: 169px, width: 726px, height: 96px, fill: theme.colors.row, corner-radius: 7px},
+  surface31 = frame {left: 17px, top: 169px, width: 726px, height: 34px, fill: theme.colors.hover, corner-radius: 6px},
+  glyph32 = asset {left: 31px, top: 180px, width: 12px, height: 12px, contents: svgaltarrowright, fill: theme.colors.muted},
+  label33 = text {left: 53px, top: 178px, contents: "2. Draft copy for the empty states", font-size: 11, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label34 = text {left: 53px, top: 212px, contents: "TASK SLANT", font-size: 10, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  label35 = text {left: 181px, top: 212px, contents: "WORKFLOW", font-size: 10, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface36 = frame {left: 52px, top: 228px, width: 120px, height: 28px, fill: theme.colors.edge, corner-radius: 5px},
+  surface37 = frame {left: 53px, top: 229px, width: 118px, height: 26px, fill: theme.colors.control, corner-radius: 4px},
+  glyph38 = asset {left: 149px, top: 235px, width: 14px, height: 14px, contents: svgaltarrowdown, fill: theme.colors.muted},
+  label39 = text {left: 69px, top: 234px, contents: "Default", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  surface40 = frame {left: 180px, top: 228px, width: 190px, height: 28px, fill: theme.colors.edge, corner-radius: 5px},
+  surface41 = frame {left: 181px, top: 229px, width: 188px, height: 26px, fill: theme.colors.control, corner-radius: 4px},
+  glyph42 = asset {left: 347px, top: 235px, width: 14px, height: 14px, contents: svgaltarrowdown, fill: theme.colors.muted},
+  label43 = text {left: 197px, top: 234px, contents: "Default Verified", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  surface44 = frame {left: 17px, top: 273px, width: 726px, height: 96px, fill: theme.colors.row, corner-radius: 7px},
+  surface45 = frame {left: 17px, top: 273px, width: 726px, height: 34px, fill: theme.colors.hover, corner-radius: 6px},
+  glyph46 = asset {left: 31px, top: 284px, width: 12px, height: 12px, contents: svgaltarrowright, fill: theme.colors.muted},
+  label47 = text {left: 53px, top: 282px, contents: "3. Define illustration and layout requirements", font-size: 11, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label48 = text {left: 53px, top: 316px, contents: "TASK SLANT", font-size: 10, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  label49 = text {left: 181px, top: 316px, contents: "WORKFLOW", font-size: 10, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface50 = frame {left: 52px, top: 332px, width: 120px, height: 28px, fill: theme.colors.edge, corner-radius: 5px},
+  surface51 = frame {left: 53px, top: 333px, width: 118px, height: 26px, fill: theme.colors.control, corner-radius: 4px},
+  glyph52 = asset {left: 149px, top: 339px, width: 14px, height: 14px, contents: svgaltarrowdown, fill: theme.colors.muted},
+  label53 = text {left: 69px, top: 338px, contents: "Default", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  surface54 = frame {left: 180px, top: 332px, width: 190px, height: 28px, fill: theme.colors.edge, corner-radius: 5px},
+  surface55 = frame {left: 181px, top: 333px, width: 188px, height: 26px, fill: theme.colors.control, corner-radius: 4px},
+  glyph56 = asset {left: 347px, top: 339px, width: 14px, height: 14px, contents: svgaltarrowdown, fill: theme.colors.muted},
+  label57 = text {left: 197px, top: 338px, contents: "Default Verified", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  glyph58 = asset {left: 29px, top: 388px, width: 14px, height: 14px, contents: svgtuning, fill: theme.colors.muted},
+  label59 = text {left: 46px, top: 387px, contents: "Project SDLC & Models", font-size: 11, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph60 = asset {left: 193px, top: 388px, width: 14px, height: 14px, contents: svgdownload, fill: theme.colors.muted},
+  label61 = text {left: 210px, top: 387px, contents: "Save to project default", font-size: 11, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph62 = asset {left: 357px, top: 388px, width: 14px, height: 14px, contents: svgdownload, fill: theme.colors.muted},
+  label63 = text {left: 374px, top: 387px, contents: "Save to global default", font-size: 11, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface64 = frame {left: 17px, top: 418px, width: 16px, height: 16px, fill: theme.colors.edge, corner-radius: 3px},
+  surface65 = frame {left: 18px, top: 419px, width: 14px, height: 14px, fill: theme.colors.workspace, corner-radius: 2px},
+  label66 = text {left: 42px, top: 418px, contents: "Do not ask this again", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  label67 = text {left: 42px, top: 437px, contents: "Future proposals in this project will queue automatically.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.faint},
+  surface68 = frame {left: 624px, top: 421px, width: 119px, height: 28px, fill: theme.colors.primary, corner-radius: 5px},
+  label69 = text {left: 634px, top: 428px, contents: "Approve and queue", font-size: 11, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.onPrimary}
+}
+
+
+

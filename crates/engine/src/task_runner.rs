@@ -13,11 +13,12 @@ use std::time::Duration;
 
 use futures::future::join_all;
 use tokio::sync::broadcast;
-use zeron_doc::SessionCommandPayload;
+use zeron_doc::{MessagePart, MessageRole, SessionCommandPayload};
 use zeron_proto::{
     AccessMode, AttemptRun, AttemptStatus, ChatConfig, ChildKind, CouncilQuorum, DoneStatus,
-    ExecutionPlan, ModelSlot, ProjectRules, ProjectTask, ResolvedSdlcStage, ReviewVerdictKind,
-    RunRequest, SandboxLevel, SdlcStageKind, SelectionMode, SessionStatus, TaskId, TaskStatus,
+    ExecutionPlan, IntegrationStatus, ModelSlot, PendingEffect, ProjectRules, ProjectTask,
+    ProposalTrack, ResolvedSdlcStage, ReviewVerdictKind, RunRequest, SandboxLevel, SdlcStageKind,
+    SelectionMode, SessionStatus, StageAgent, TaskId, TaskStatus, TrackCheckStep, TrackProcess,
 };
 
 use crate::ci_gate;
@@ -38,6 +39,71 @@ const SCOPE_POLL_INTERVAL: Duration = Duration::from_secs(3);
 #[derive(Clone)]
 pub struct TaskRunner {
     inner: Arc<Inner>,
+}
+
+/// Keep the workflow identity separate from the unique execution slot.
+/// Multiple workers can share one set of checks without becoming new workflows.
+fn expand_implementation_tracks(
+    source: &[ProposalTrack],
+    stages: &[ResolvedSdlcStage],
+) -> Vec<(u32, ProposalTrack)> {
+    let models = |stages: &[ResolvedSdlcStage]| {
+        implementation_stage(stages)
+            .filter(|stage| !stage.council && stage.models.len() > 1)
+            .map(|stage| stage.models.clone())
+            .unwrap_or_default()
+    };
+    let mut tracks = source.to_vec();
+    if tracks.is_empty() {
+        let implementers = models(stages);
+        if !implementers.is_empty() {
+            tracks.push(ProposalTrack { id: 1, implementers, ..Default::default() });
+        }
+    } else {
+        let single = tracks.len() == 1;
+        for track in &mut tracks {
+            if track.implementers.is_empty() && !track.implementer_council {
+                if !track.stages.is_empty() {
+                    track.implementers = models(&track.stages);
+                } else if single {
+                    track.implementers = models(stages);
+                }
+            }
+        }
+    }
+    let expand = tracks.iter().any(|t| !t.implementer_council && t.implementers.len() > 1);
+    let mut runs = Vec::new();
+    for mut track in tracks {
+        let origin = track.id;
+        if !track.implementer_council && track.implementers.len() > 1 {
+            for model in &track.implementers {
+                let mut worker = track.clone();
+                worker.id = (runs.len() + 1) as u32;
+                worker.implementer = Some(model.clone());
+                worker.implementers = vec![model.clone()];
+                runs.push((origin, worker));
+            }
+        } else {
+            if expand { track.id = (runs.len() + 1) as u32; }
+            runs.push((origin, track));
+        }
+    }
+    runs
+}
+
+fn implementation_stage(stages: &[ResolvedSdlcStage]) -> Option<&ResolvedSdlcStage> {
+    stages.iter().find(|stage| stage.id == "implementation" && stage.kind == SdlcStageKind::Work)
+        .or_else(|| stages.iter().find(|stage| stage.kind == SdlcStageKind::Work && stage.models.len() > 1 && !stage.council))
+        .or_else(|| stages.iter().find(|stage| stage.kind == SdlcStageKind::Work))
+}
+
+struct TaskSpace {
+    named: bool,
+    id: String,
+    path: String,
+    base: Option<String>,
+    capture_base: Option<String>,
+    checkout_chat: Option<String>,
 }
 
 struct Inner {
@@ -90,6 +156,18 @@ impl TaskRunner {
                     Ok(ProjectTaskEvent::TaskCancelled { task_id, .. }) => {
                         self.interrupt_task_children(&task_id);
                     }
+                    Ok(ProjectTaskEvent::TaskStopRequested {
+                        project_id,
+                        task_id,
+                        attempt_generation,
+                    }) => {
+                        self.interrupt_task_children(&task_id);
+                        let _ = self.inner.tasks.acknowledge_task_stopped(
+                            &project_id,
+                            &task_id,
+                            attempt_generation,
+                        );
+                    }
                     Ok(
                         ProjectTaskEvent::TasksQueued { project_id, .. }
                         | ProjectTaskEvent::TaskSettled { project_id, .. }
@@ -114,12 +192,6 @@ impl TaskRunner {
         let Ok(snap) = self.inner.tasks.snapshot(project_id) else {
             return;
         };
-        let completed_ids: HashSet<&str> = snap
-            .tasks
-            .iter()
-            .filter(|t| t.status == TaskStatus::Completed)
-            .map(|t| t.id.as_str())
-            .collect();
         let open_conflicts: HashSet<&str> = snap
             .conflicts
             .iter()
@@ -133,6 +205,9 @@ impl TaskRunner {
             if task.status != TaskStatus::Queued {
                 continue;
             }
+            if task.removed_from_board_at.is_some() || task.stop_intent.is_some() {
+                continue;
+            }
             if !task.host_device_id.is_empty() && task.host_device_id != local_device {
                 continue;
             }
@@ -143,10 +218,7 @@ impl TaskRunner {
             if has_open_conflict {
                 continue;
             }
-            let deps_satisfied = task
-                .all_dependencies()
-                .all(|dep_id| completed_ids.contains(dep_id.as_str()));
-            if !deps_satisfied {
+            if !crate::project_tasks::dependencies_satisfied(task, &snap.tasks) {
                 continue;
             }
             {
@@ -155,19 +227,76 @@ impl TaskRunner {
                     continue;
                 }
             }
+            let claimed = match self.claim_task_for_execution(project_id, &task.id) {
+                Ok(Some(claimed)) => claimed,
+                Ok(None) | Err(_) => {
+                    lock(&self.inner.active_tasks).remove(&task.id);
+                    continue;
+                }
+            };
             let runner = self.clone();
-            let task = task.clone();
             tokio::spawn(async move {
-                let project_id = task.project_id.clone();
-                let task_id = task.id.clone();
-                if let Err(err) = runner.execute_task(task).await {
+                let project_id = claimed.project_id.clone();
+                let task_id = claimed.id.clone();
+                let generation = claimed.attempt_generation;
+                if let Err(err) = runner.execute_task(claimed).await {
                     tracing::warn!(task = %task_id, error = %err, "task execution failed");
-                    let _ = runner.mark_task_failed(&project_id, &task_id, &err.to_string());
+                    let _ = runner.mark_task_failed(&project_id, &task_id, generation, &err.to_string());
                 }
                 lock(&runner.inner.active_tasks).remove(&task_id);
                 lock(&runner.inner.active_children).remove(&task_id);
+                runner.schedule_ready_in_project(&project_id);
             });
         }
+    }
+
+    /// Atomically re-verify eligibility and claim a queued task for execution.
+    /// Only one concurrent caller can win the claim for a given queued task.
+    pub fn claim_task_for_execution(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<Option<ProjectTask>, EngineError> {
+        let now = now_ms();
+        let local_device = self.inner.tasks.device_id().to_owned();
+        self.inner.tasks.mutate_doc(project_id, |doc| {
+            let snap = doc.snapshot();
+            let Some(mut task) = snap.tasks.iter().find(|t| t.id == task_id).cloned() else {
+                return Ok(None);
+            };
+            if task.status != TaskStatus::Queued
+                || task.removed_from_board_at.is_some()
+                || task.stop_intent.is_some()
+            {
+                return Ok(None);
+            }
+            if !task.host_device_id.is_empty() && task.host_device_id != local_device {
+                return Ok(None);
+            }
+            let open_conflicts: HashSet<&str> = snap
+                .conflicts
+                .iter()
+                .filter(|c| matches!(c.status, zeron_proto::ConflictStatus::Open))
+                .map(|c| c.id.as_str())
+                .collect();
+            if task
+                .conflict_ids
+                .iter()
+                .any(|cid| open_conflicts.contains(cid.as_str()))
+            {
+                return Ok(None);
+            }
+            if !crate::project_tasks::dependencies_satisfied(&task, &snap.tasks) {
+                return Ok(None);
+            }
+            task.host_device_id = local_device.clone();
+            task.status = TaskStatus::InProgress;
+            task.attempt_generation = task.attempt_generation.saturating_add(1);
+            task.version = task.version.saturating_add(1);
+            task.updated_at = now;
+            doc.upsert_task(&task)?;
+            Ok(Some(task))
+        })
     }
 
     fn interrupt_task_children(&self, task_id: &str) {
@@ -183,30 +312,83 @@ impl TaskRunner {
         }
     }
 
+    fn refresh_usage(&self, attempt: &mut AttemptRun) {
+        if let Some(chat) = &attempt.child_chat_id {
+            attempt.usage = self.inner.sessions.worker_usage(chat).or_else(|| attempt.usage.take());
+        }
+    }
+
     async fn execute_task(&self, mut task: ProjectTask) -> Result<(), EngineError> {
         let project_id = task.project_id.clone();
         let task_id = task.id.clone();
+        let claimed_generation = task.attempt_generation;
+        let revision_parent = task.revision_request.as_ref().and_then(|request| {
+            task.attempts.iter().find(|attempt| attempt.id == request.attempt_id).cloned()
+        });
+        let decisions = self.inner.tasks.decisions(&task, None)?;
+        task.architectural_assumptions.extend(crate::task_context::assignment(decisions)?);
         let settings = self.inner.tasks.effective_settings(&project_id);
-        let project_space = self.resolve_project_space(&project_id);
+        let preferences = self.inner.tasks.settings().execution.effective_for(&project_id);
+        let mut project_space = self.resolve_project_space(&project_id);
+        let edges = crate::project_tasks::effective_dependency_edges(&task);
+        let required: Vec<_> = edges.iter().filter(|edge|
+            edge.kind == zeron_proto::DependencyKind::TargetRevision && edge.waiver.is_none()
+        ).collect();
+        if let Some(space) = project_space.as_mut()
+            && self.inner.repos.is_repo(Path::new(&space.path)).await
+        {
+            space.named = settings.create_task_branches.unwrap_or(false);
+            let root = Path::new(&space.path);
+            let target = required.first().map(|e| e.required_target_ref.as_deref().or(task.target_ref.as_deref()).unwrap_or("main"))
+                .or(task.target_ref.as_deref());
+            let base = crate::task_git::tip(root, target).await?;
+            let snap = self.inner.tasks.snapshot(&project_id)?;
+            for edge in required {
+                let prerequisite = snap.tasks.iter().find(|t| t.id == edge.prerequisite_task_id)
+                    .ok_or_else(|| EngineError::Other("Missing prerequisite.".into()))?;
+                let expected = edge.required_revision.as_ref().or(prerequisite.selected_candidate_revision.as_ref());
+                let receipt = prerequisite.integration_receipts.iter().find(|r| r.verified
+                    && Some(r.target_ref.as_str()) == target
+                    && expected.is_none_or(|rev| rev == &r.candidate_revision))
+                    .ok_or_else(|| EngineError::Other("Required revision changed. Inspect dependencies.".into()))?;
+                crate::task_git::contains(root, &base, &receipt.candidate_revision).await?;
+            }
+            if let Some(parent) = revision_parent.as_ref().or_else(|| {
+                task.attempts.iter().find(|a| a.superseded && Some(&a.id) == task.selected_attempt_id.as_ref())
+            })
+                && let (Some(revision),Some(original)) = (&parent.candidate_revision,&parent.base_revision)
+            {
+                if !task.declared_deps.is_empty() {
+                    crate::task_git::contains(root,revision,&base).await?;
+                }
+                crate::task_git::contains(root,revision,original).await?;
+                space.base=Some(revision.clone());
+                space.capture_base=Some(original.clone());
+            } else {
+                space.base = Some(base);
+            }
+            if let Some(start) = &space.base {
+                task.architectural_assumptions.push(format!("Checkout starts at {start}."));
+            }
+        } else if !required.is_empty() {
+            return Err(EngineError::Other("A Git checkout is required for revision dependencies.".into()));
+        }
         let project_root = project_space
             .as_ref()
-            .map(|(_, path)| PathBuf::from(path));
+            .map(|space| PathBuf::from(&space.path));
         let rules = self
             .inner
             .tasks
             .get_rules(&project_id, project_root.as_deref())?;
 
-        self.set_task_status(&project_id, &task_id, TaskStatus::InProgress)?;
-        task.status = TaskStatus::InProgress;
+        if task.status != TaskStatus::InProgress {
+            self.set_task_status(&project_id, &task_id, task.attempt_generation, TaskStatus::InProgress)?;
+            task.status = TaskStatus::InProgress;
+        }
 
-        let ci_commands = if !task.verification.commands.is_empty() {
-            task.verification.commands.clone()
-        } else {
-            self.inner
-                .tasks
-                .default_verification_for(&project_id, &task.domain, &rules)
-                .commands
-        };
+        // A later edit to .zeron/project.toml cannot inject a command into an
+        // already approved task, including one approved with no checks.
+        let ci_commands = task.verification.commands.clone();
 
         let domain_key = task.domain.as_key();
         let impl_instructions = settings
@@ -236,6 +418,7 @@ impl TaskRunner {
                     harness: zeron_proto::HarnessId::Codex,
                     model: String::new(),
                     effort: None,
+                    fast: None,
                     device_target: None,
                 }),
             ExecutionPlan::ImplementationReviewPairs { pairs, .. } => pairs
@@ -245,6 +428,7 @@ impl TaskRunner {
                     harness: zeron_proto::HarnessId::Codex,
                     model: String::new(),
                     effort: None,
+                    fast: None,
                     device_target: None,
                 }),
         };
@@ -255,7 +439,104 @@ impl TaskRunner {
             settings.resolve_pipeline_for(&task.domain, &fallback_slot, &ci_commands)
         };
 
-        let outcome = if has_approved_pipeline || !settings.sdlc_pipeline.is_empty() {
+        let active_tracks = expand_implementation_tracks(&task.sdlc_tracks, &resolved_stages);
+
+        let parallel = active_tracks.len() > 1 || (active_tracks.is_empty()
+            && !has_approved_pipeline && settings.sdlc_pipeline.is_empty()
+            && match &task.execution {
+                ExecutionPlan::MultiImplementationSharedReviewer { implementers, .. } => implementers.len() > 1,
+                ExecutionPlan::ImplementationReviewPairs { pairs, .. } => pairs.len() > 1,
+                _ => false,
+            });
+        let multiple_work_stages = active_tracks.first().map_or(resolved_stages.as_slice(), |(_, track)| {
+            if track.stages.is_empty() { &resolved_stages } else { &track.stages }
+        }).iter().filter(|stage| stage.kind == SdlcStageKind::Work).take(2).count() > 1;
+        let _checkout_writer = if let Some(space) = project_space.as_mut()
+            && let Some(base) = &space.base
+            && space.capture_base.is_none()
+            && preferences.workspace == Some(zeron_proto::TaskWorkspace::CurrentCheckout)
+            && !parallel && !multiple_work_stages
+            && resolved_stages.iter().filter(|stage| stage.kind == SdlcStageKind::Work).count() <= 1
+        {
+            let chat = format!("task-run-{}", new_id());
+            let writer = self.inner.sessions.reserve_task_checkout(&chat, &space.path)?;
+            let root = Path::new(&space.path);
+            if crate::task_git::tip(root, None).await? != *base
+                || !crate::task_git::run(root, None, &["status", "--porcelain", "--untracked-files=all"]).await?.is_empty()
+            {
+                return Err(EngineError::Other("Use a clean checkout at the task's starting commit, or choose Isolated workspace.".into()));
+            }
+            space.checkout_chat = Some(chat);
+            writer
+        } else { None };
+
+        let mut outcome = if let Some(parent) = &revision_parent {
+            if project_space.as_ref().is_none_or(|space| space.capture_base.is_none()) {
+                return Err(EngineError::Other("An isolated Git checkout is required to revise this implementation.".into()));
+            }
+            let track = active_tracks.iter()
+                .find(|(id, run)| Some(*id) == parent.workflow_track_id && Some(run.id) == parent.pair_index)
+                .map(|(_, track)| track);
+            // The captured attempt's model takes precedence over the plan for this pass.
+            let mut track = track.cloned().unwrap_or_else(|| {
+                task.sdlc_tracks.iter().find(|track| Some(track.id) == parent.workflow_track_id)
+                    .cloned().unwrap_or_default()
+            });
+            track.implementer = Some(parent.implementer.clone());
+            track.implementers = vec![parent.implementer.clone()];
+            track.implementer_council = false;
+            if let Some(slot) = parent.pair_index { track.id = slot; }
+            let mut outcome = self.run_sdlc_pipeline(
+                &task, project_space.as_ref(), &rules, output_rules, &ci_commands,
+                &parent.implementer, &resolved_stages, Some(&track), parent.workflow_track_id, true,
+            ).await?;
+            outcome.status = TaskStatus::NeedsHumanReview;
+            outcome.integration_requested = false;
+            outcome
+        } else if !active_tracks.is_empty() {
+            let require_worktree = active_tracks.len() > 1;
+            let runs = active_tracks.iter().map(|(origin, track)| {
+                let run = self.run_sdlc_pipeline(
+                    &task, project_space.as_ref(), &rules, output_rules, &ci_commands,
+                    &fallback_slot, &resolved_stages, Some(track), Some(*origin), require_worktree,
+                );
+                async move { (track.id, run.await) }
+            });
+            let mut outcomes = Vec::new();
+            let mut errors = Vec::new();
+            for (id, result) in join_all(runs).await {
+                match result {
+                    Ok(outcome) => outcomes.push(outcome),
+                    Err(err) => errors.push((id, err.to_string())),
+                }
+            }
+            if errors.is_empty() && outcomes.len() == 1 {
+                outcomes.pop().expect("one pipeline outcome")
+            } else {
+                let snapshot = self.inner.tasks.snapshot(&project_id)?;
+                let mut attempts = snapshot.tasks.into_iter().find(|candidate| candidate.id == task_id)
+                    .map(|candidate| candidate.attempts).unwrap_or_default();
+                for (id, error) in &errors {
+                    if let Some(attempt) = attempts.iter_mut().find(|attempt| attempt.pair_index == Some(*id)) {
+                        attempt.status = AttemptStatus::Failed;
+                        attempt.error = Some(error.clone());
+                    }
+                }
+                let status = if outcomes.iter().any(|outcome| !matches!(outcome.status, TaskStatus::Failed { .. })) {
+                    TaskStatus::NeedsHumanReview
+                } else {
+                    TaskStatus::Failed {
+                        reason: errors.first().map(|(_, error)| error.clone())
+                            .unwrap_or_else(|| "All implementation tracks failed.".into()),
+                    }
+                };
+                TopologyOutcome {
+                    attempts, selected_attempt_id: None, status,
+                    integration_requested: false,
+                    summary: format!("{} implementation tracks finished for '{}'.", active_tracks.len(), task.title),
+                }
+            }
+        } else if has_approved_pipeline || !settings.sdlc_pipeline.is_empty() {
             self.run_sdlc_pipeline(
                 &task,
                 project_space.as_ref(),
@@ -264,6 +545,9 @@ impl TaskRunner {
                 &ci_commands,
                 &fallback_slot,
                 &resolved_stages,
+                None,
+                None,
+                false,
             )
             .await?
         } else {
@@ -343,31 +627,32 @@ impl TaskRunner {
             }
         };
 
-        // Re-check if cancelled while running.
-        if let Ok(snap) = self.inner.tasks.snapshot(&project_id)
-            && snap
-                .tasks
-                .iter()
-                .find(|t| t.id == task_id)
-                .is_some_and(|t| t.status == TaskStatus::Cancelled)
-        {
-            return Ok(());
+        for attempt in &mut outcome.attempts {
+            self.refresh_usage(attempt);
+            if attempt.status != AttemptStatus::Passed || attempt.generation != claimed_generation {
+                continue;
+            }
+            if let (Some(path), Some(base)) = (&attempt.worktree_path, &attempt.base_revision) {
+                match crate::task_git::capture(Path::new(path), base, &attempt.id, &task.expected_paths).await {
+                    Ok((revision, diff)) => {
+                        attempt.updated_at = now_ms();
+                        attempt.candidate_revision = Some(revision);
+                        attempt.diff_summary = Some(diff);
+                    }
+                    Err(error) => {
+                        attempt.error = Some(error.to_string());
+                        attempt.candidate_revision = None;
+                    }
+                }
+            }
         }
 
+        // Guard against late writes from obsolete generations, closures, pauses, or removals.
+        let wrote = self.apply_task_outcome(&project_id, &task_id, claimed_generation, &outcome)?;
+        if !wrote {
+            return Ok(());
+        }
         let final_status = outcome.status.clone();
-        self.inner.tasks.mutate_doc(&project_id, |doc| {
-            let mut latest = doc
-                .get_task(&task_id)
-                .ok_or_else(|| EngineError::Other("task vanished".into()))?;
-            latest.attempts = outcome.attempts.clone();
-            latest.selected_attempt_id = outcome.selected_attempt_id.clone();
-            latest.status = outcome.status.clone();
-            latest.current_stage_id = None;
-            latest.current_stage_name = None;
-            latest.updated_at = now_ms();
-            doc.upsert_task(&latest)?;
-            Ok(())
-        })?;
 
         self.notify_origin_chat(&task, &final_status, &outcome.summary)
             .await;
@@ -396,46 +681,182 @@ impl TaskRunner {
         Ok(())
     }
 
+    /// Persist a worker outcome only if the task is still owned by `claimed_generation`,
+    /// not terminal, not paused/stopped, and not removed from the board.
+    pub(crate) fn apply_task_outcome(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        claimed_generation: u64,
+        outcome: &TopologyOutcome,
+    ) -> Result<bool, EngineError> {
+        let now = now_ms();
+        self.inner.tasks.mutate_doc(project_id, |doc| {
+            let Some(mut latest) = doc.get_task(task_id) else {
+                return Ok(false);
+            };
+            if latest.attempt_generation != claimed_generation
+                || !latest.status.is_running()
+                || latest.stop_intent.is_some()
+                || latest.removed_from_board_at.is_some()
+            {
+                return Ok(false);
+            }
+            let revising = latest.revision_request.take().is_some();
+            if !revising {
+                latest.selected_attempt_id = None;
+                latest.selected_candidate_revision = None;
+                latest.integration_status = None;
+                latest.pending_effects.retain(|e|!matches!(e,PendingEffect::IntegrationPending{..}));
+            }
+            latest.attempts.retain(|a| a.generation != claimed_generation);
+            for old in &mut latest.attempts {
+                if revising && !old.superseded {
+                    old.generation = claimed_generation;
+                    old.verified_version = None;
+                } else {
+                    old.superseded = true;
+                }
+            }
+            latest.attempts.extend(outcome.attempts.iter().filter(|a| a.generation == claimed_generation).cloned());
+            if outcome.integration_requested && let Some(sel_id) = &outcome.selected_attempt_id {
+                if let Some(rev) = latest
+                    .attempts
+                    .iter()
+                    .find(|a| &a.id == sel_id)
+                    .and_then(|a| a.candidate_revision.clone())
+                {
+                    latest.selected_attempt_id = Some(sel_id.clone());
+                    latest.selected_candidate_revision = Some(rev.clone());
+                    {
+                        let target_ref = latest
+                            .target_ref
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or("main")
+                            .to_owned();
+                        latest.integration_status = Some(IntegrationStatus::Requested);
+                        latest
+                            .pending_effects
+                            .retain(|e| !matches!(e, PendingEffect::IntegrationPending { .. }));
+                        latest.pending_effects.push(PendingEffect::IntegrationPending {
+                            attempt_id: sel_id.clone(),
+                            candidate_revision: rev,
+                            target_ref,
+                            requested_at: now,
+                        });
+                    }
+                } else {
+                    // Auto-integration requested without an immutable revision: keep awaiting review.
+                    latest.integration_status = Some(IntegrationStatus::Requested);
+                }
+            }
+            latest.status = if outcome.integration_requested {
+                TaskStatus::NeedsHumanReview
+            } else {
+                outcome.status.clone()
+            };
+            latest.current_stage_id = None;
+            latest.current_stage_name = None;
+            latest.version = latest.version.saturating_add(1);
+            latest.updated_at = now;
+            doc.upsert_task(&latest)?;
+            Ok(true)
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn run_sdlc_pipeline(
         &self,
         task: &ProjectTask,
-        space: Option<&(String, String)>,
+        space: Option<&TaskSpace>,
         rules: &ProjectRules,
         output_rules: &str,
         fallback_ci: &[String],
         fallback_slot: &ModelSlot,
         stages: &[ResolvedSdlcStage],
+        track: Option<&ProposalTrack>,
+        workflow_track_id: Option<u32>,
+        require_worktree: bool,
     ) -> Result<TopologyOutcome, EngineError> {
-        let initial_slot = stages
-            .iter()
-            .find(|s| s.kind == SdlcStageKind::Work)
+        let mut track_stages;
+        let stages = if let Some(track) = track {
+            track_stages = if track.stages.is_empty() { stages.to_vec() } else { track.stages.clone() };
+            let implementation = implementation_stage(&track_stages).map(|stage| stage.id.clone());
+            if let Some(stage) = track_stages.iter_mut().find(|stage| Some(&stage.id) == implementation.as_ref()) {
+                if !track.implementers.is_empty() {
+                    stage.models = track.implementers.clone();
+                    stage.council = track.implementer_council;
+                } else if (require_worktree || stage.models.len() <= 1)
+                    && let Some(model) = &track.implementer
+                {
+                    stage.models = vec![model.clone()];
+                    stage.council = false;
+                }
+            }
+            for stage in &mut track_stages {
+                let failure = match track.processes.get(&stage.id) {
+                    Some(TrackProcess::Check { failure, .. }) if stage.kind == SdlcStageKind::Check => failure,
+                    Some(TrackProcess::Review { reviewers, instructions, council, quorum, failure }) if stage.kind == SdlcStageKind::Review => {
+                        stage.models.clone_from(reviewers);
+                        stage.instructions.clone_from(instructions);
+                        stage.council = council.unwrap_or(reviewers.len() > 1);
+                        stage.quorum = *quorum;
+                        failure
+                    }
+                    _ => continue,
+                };
+                stage.loop_target.clone_from(&failure.target);
+                stage.max_iterations = failure.max_iterations;
+            }
+            track_stages.as_slice()
+        } else {
+            stages
+        };
+        let stages = if let Some(request) = &task.revision_request {
+            let start = stages.iter().position(|stage| stage.id == request.stage_id)
+                .ok_or_else(|| EngineError::Other("The requested stage is unavailable.".into()))?;
+            &stages[start..]
+        } else {
+            stages
+        };
+        let implementation = implementation_stage(stages);
+        let initial_slot = implementation
             .and_then(|s| s.models.first())
             .unwrap_or(fallback_slot);
+        let mut label = if initial_slot.model.is_empty() {
+            initial_slot.harness.as_str().to_owned()
+        } else {
+            initial_slot.model.clone()
+        };
+        if task.revision_request.is_some() { label.push_str(" · revised"); }
         let mut attempt = self
-            .init_attempt(task, "SDLC Pipeline", None, initial_slot, space)
+            .init_attempt_in_workspace(
+                task, &label, track.map(|track| track.id), initial_slot, space, require_worktree,
+            )
             .await?;
+        attempt.workflow_track_id = workflow_track_id;
         self.persist_attempt(&task.project_id, &task.id, &attempt)?;
 
         let mut last_work_stage: Option<&ResolvedSdlcStage> = None;
 
         let mut index = 0;
         let mut loops_remaining: Vec<_> = stages.iter().map(|stage| stage.max_iterations).collect();
-        let mut feedback = None;
+        let mut feedback = task.revision_request.as_ref().map(|request| request.instructions.clone());
         'pipeline: while let Some(stage) = stages.get(index) {
             let loop_target = stage.loop_target.as_ref()
                 .and_then(|id| stages[..index].iter().position(|candidate| &candidate.id == id));
-            self.set_current_stage(&task.project_id, &task.id, Some(&stage.id), Some(&stage.name))?;
+            self.set_current_stage(&task.project_id, &task.id, task.attempt_generation, Some(&stage.id), Some(&stage.name))?;
+            attempt.active_stage_id = Some(stage.id.clone());
 
             match stage.kind {
                 SdlcStageKind::Work => {
                     let slot = stage.models.first().unwrap_or(fallback_slot);
-                    attempt.implementer = slot.clone();
-                    self.set_task_status(&task.project_id, &task.id, TaskStatus::InProgress)?;
+                    self.set_task_status(&task.project_id, &task.id, task.attempt_generation, TaskStatus::InProgress)?;
                     let mut prompt = build_stage_work_prompt(task, stage, output_rules, feedback.take().as_deref());
                     if stage.council && stage.models.len() > 1 {
                         let cwd = attempt.worktree_path.as_deref().map(Path::new)
-                            .ok_or_else(|| EngineError::Other("Parallel stage needs a worktree".into()))?;
+                            .ok_or_else(|| EngineError::Other("Parallel stage needs an isolated workspace.".into()))?;
                         let planning_prompt = format!(
                             "Independently inspect the repository and propose a plan for this stage. \
                              Return implementation guidance without editing files.\n\n{prompt}"
@@ -449,7 +870,7 @@ impl TaskRunner {
                         }
                     }
                     attempt = self
-                        .run_work_stage_turn(task, attempt, slot, &prompt)
+                        .run_work_stage_turn(task, attempt, stage, slot, &prompt, implementation == Some(stage))
                         .await?;
                     self.persist_attempt(&task.project_id, &task.id, &attempt)?;
                     if attempt.status == AttemptStatus::Failed {
@@ -461,6 +882,7 @@ impl TaskRunner {
                                     format!("Stage '{}' failed", stage.name)
                                 }),
                             },
+                            integration_requested: false,
                             summary: format!(
                                 "Task '{}' failed during stage '{}'.",
                                 task.title, stage.name
@@ -475,6 +897,10 @@ impl TaskRunner {
                     }
                 }
                 SdlcStageKind::Check => {
+                    let steps = track.and_then(|track| match track.processes.get(&stage.id) {
+                        Some(TrackProcess::Check { steps, .. }) => Some(steps.as_slice()),
+                        _ => None,
+                    });
                     let cmds = if !stage.commands.is_empty() {
                         &stage.commands[..]
                     } else {
@@ -483,7 +909,7 @@ impl TaskRunner {
                     let use_model = !stage.models.is_empty()
                         || (!stage.instructions.trim().is_empty()
                             && stage.instructions != "Deterministic build, lint, and test verification.");
-                    if cmds.is_empty() && !use_model {
+                    if steps.is_none() && cmds.is_empty() && !use_model {
                         index += 1;
                         continue;
                     }
@@ -496,15 +922,22 @@ impl TaskRunner {
                     let mut last_failure = String::new();
 
                     for ci_try in 0..=max_retries {
-                        self.set_task_status(&task.project_id, &task.id, TaskStatus::VerifyingCi)?;
+                        attempt.active_stage_id = Some(stage.id.clone());
+                        self.set_task_status(&task.project_id, &task.id, task.attempt_generation, TaskStatus::VerifyingCi)?;
                         attempt.status = AttemptStatus::VerifyingCi;
                         self.persist_attempt(&task.project_id, &task.id, &attempt)?;
 
-                        let ci_out = ci_gate::run_ci_gate(Path::new(&cwd), cmds).await;
-                        attempt.ci_results = ci_out.results;
+                        let ci_out = if let Some(steps) = steps {
+                            self.run_track_checks(task, &mut attempt, stage, steps, rules, Path::new(&cwd), ci_try.saturating_add(1)).await?
+                        } else {
+                            ci_gate::run_ci_gate(Path::new(&cwd), cmds).await
+                        };
+                        attempt.stage_traces.entry(stage.id.clone()).or_default()
+                            .checks.extend(ci_out.results.iter().cloned());
+                        attempt.ci_results.extend(ci_out.results);
                         last_failure = ci_out.failure_summary;
                         let mut all_passed = ci_out.all_passed;
-                        if all_passed && use_model {
+                        if all_passed && use_model && steps.is_none() {
                             let diff_text = self.read_attempt_diff(&attempt).await;
                             let instructions = format!(
                                 "Verify stage '{}'. Carry out these verification instructions and report any failures.\n{}",
@@ -517,11 +950,10 @@ impl TaskRunner {
                             } else {
                                 &stage.models[..1]
                             };
-                            let results = join_all(slots.iter().map(|slot| task_review::review_attempt(
-                                &self.inner.registry, slot, &instructions, rules, task, &diff_text,
-                                &attempt.ci_results, ci_try.saturating_add(1), Path::new(&cwd),
-                            ))).await;
-                            let verdicts = results.into_iter().collect::<Result<Vec<_>, _>>()?;
+                            let verdicts = self.run_stage_review(
+                                task, &mut attempt, stage, slots, &instructions, rules, &diff_text,
+                                ci_try.saturating_add(1), &cwd,
+                            ).await?;
                             let evaluation = task_review::aggregate_council(verdicts, stage.quorum);
                             all_passed = evaluation.approved;
                             last_failure = evaluation.merged_change_request;
@@ -550,9 +982,9 @@ impl TaskRunner {
                             "Stage '{}' check failed. Fix all failures and re-verify.\n\n{}",
                             stage.name, last_failure
                         );
-                        self.set_task_status(&task.project_id, &task.id, TaskStatus::InProgress)?;
+                        self.set_task_status(&task.project_id, &task.id, task.attempt_generation, TaskStatus::InProgress)?;
                         attempt = self
-                            .run_work_stage_turn(task, attempt, fix_slot, &fix_prompt)
+                            .run_work_stage_turn(task, attempt, work_stage, fix_slot, &fix_prompt, implementation == Some(work_stage))
                             .await?;
                         self.persist_attempt(&task.project_id, &task.id, &attempt)?;
                         if attempt.status == AttemptStatus::Failed {
@@ -573,6 +1005,7 @@ impl TaskRunner {
                             status: TaskStatus::Failed {
                                 reason: format!("Stage '{}' check failed", stage.name),
                             },
+                            integration_requested: false,
                             summary: format!(
                                 "Task '{}' failed deterministic check '{}'.",
                                 task.title, stage.name
@@ -586,45 +1019,26 @@ impl TaskRunner {
                         continue;
                     }
                     let max_iters = if stage.loop_target.is_some() { 1 } else { stage.max_iterations.max(1) };
-                    let mut approved = false;
-
                     for iter in 1..=max_iters {
+                        attempt.active_stage_id = Some(stage.id.clone());
                         attempt.review_iteration = iter;
-                        self.set_task_status(&task.project_id, &task.id, TaskStatus::InReview)?;
+                        self.set_task_status(&task.project_id, &task.id, task.attempt_generation, TaskStatus::InReview)?;
                         attempt.status = AttemptStatus::InReview;
                         self.persist_attempt(&task.project_id, &task.id, &attempt)?;
 
                         let diff_text = self.read_attempt_diff(&attempt).await;
-                        let work_dir = attempt
-                            .worktree_path
-                            .as_deref()
-                            .map(PathBuf::from)
-                            .unwrap_or_else(std::env::temp_dir);
+                        let cwd = attempt.worktree_path.clone()
+                            .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned());
                         let rev_instr = format!("Stage: {}\n{}", stage.name, stage.instructions);
-                        let slots: Vec<&ModelSlot> = if stage.council {
-                            stage.models.iter().collect()
-                        } else {
-                            stage.models.iter().take(1).collect()
-                        };
-                        let rev_futs = slots.iter().map(|slot| {
-                            task_review::review_attempt(
-                                &self.inner.registry,
-                                slot,
-                                &rev_instr,
-                                rules,
-                                task,
-                                &diff_text,
-                                &attempt.ci_results,
-                                iter,
-                                &work_dir,
-                            )
-                        });
-                        let mut verdicts = Vec::new();
-                        for res in join_all(rev_futs).await {
-                            if let Ok(v) = res {
-                                verdicts.push(v);
+                        let verdicts = match self.run_stage_review(
+                            task, &mut attempt, stage, &stage.models, &rev_instr, rules, &diff_text, iter, &cwd,
+                        ).await {
+                            Ok(verdicts) => verdicts,
+                            Err(error) => {
+                                tracing::warn!(task = %task.id, stage = %stage.id, %error, "Agent feedback did not finish");
+                                break;
                             }
-                        }
+                        };
                         let quorum = if stage.council {
                             stage.quorum
                         } else {
@@ -635,7 +1049,6 @@ impl TaskRunner {
                         self.persist_attempt(&task.project_id, &task.id, &attempt)?;
 
                         if eval.approved {
-                            approved = true;
                             break;
                         }
                         if let Some(target) = loop_target.filter(|_| loops_remaining[index] > 0) {
@@ -657,9 +1070,9 @@ impl TaskRunner {
                             output_rules,
                             Some(&eval.merged_change_request),
                         );
-                        self.set_task_status(&task.project_id, &task.id, TaskStatus::InProgress)?;
+                        self.set_task_status(&task.project_id, &task.id, task.attempt_generation, TaskStatus::InProgress)?;
                         attempt = self
-                            .run_work_stage_turn(task, attempt, rework_slot, &rework_prompt)
+                            .run_work_stage_turn(task, attempt, work_stage, rework_slot, &rework_prompt, implementation == Some(work_stage))
                             .await?;
                         self.persist_attempt(&task.project_id, &task.id, &attempt)?;
                         if attempt.status == AttemptStatus::Failed {
@@ -672,6 +1085,7 @@ impl TaskRunner {
                                         stage.name
                                     ),
                                 },
+                                integration_requested: false,
                                 summary: format!(
                                     "Task '{}' failed while addressing '{}' feedback.",
                                     task.title, stage.name
@@ -680,35 +1094,19 @@ impl TaskRunner {
                         }
                     }
 
-                    if !approved {
-                        attempt.status = AttemptStatus::Failed;
-                        self.persist_attempt(&task.project_id, &task.id, &attempt)?;
-                        return Ok(TopologyOutcome {
-                            attempts: vec![attempt],
-                            selected_attempt_id: None,
-                            status: TaskStatus::NeedsHumanReview,
-                            summary: format!(
-                                "Task '{}' did not pass '{}' within {max_iters} iterations and needs human review.",
-                                task.title, stage.name
-                            ),
-                        });
-                    }
                 }
             }
             index += 1;
         }
 
         attempt.status = AttemptStatus::Passed;
+        attempt.active_stage_id = None;
         self.persist_attempt(&task.project_id, &task.id, &attempt)?;
-        let status = if task.auto_merge {
-            TaskStatus::Completed
-        } else {
-            TaskStatus::NeedsHumanReview
-        };
         Ok(TopologyOutcome {
             attempts: vec![attempt.clone()],
             selected_attempt_id: Some(attempt.id),
-            status,
+            status: TaskStatus::NeedsHumanReview,
+            integration_requested: task.auto_merge,
             summary: format!(
                 "Task '{}' completed all {} SDLC stages.",
                 task.title,
@@ -717,23 +1115,170 @@ impl TaskRunner {
         })
     }
 
+    async fn run_track_checks(
+        &self,
+        task: &ProjectTask,
+        attempt: &mut AttemptRun,
+        stage: &ResolvedSdlcStage,
+        steps: &[TrackCheckStep],
+        rules: &ProjectRules,
+        cwd: &Path,
+        iteration: u8,
+    ) -> Result<ci_gate::CiGateOutcome, EngineError> {
+        let mut outcome = ci_gate::CiGateOutcome {
+            all_passed: true,
+            results: Vec::new(),
+            failure_summary: String::new(),
+        };
+        for step in steps {
+            match step {
+                TrackCheckStep::Command { command } => {
+                    let check = ci_gate::run_ci_gate(cwd, std::slice::from_ref(command)).await;
+                    outcome.results.extend(check.results);
+                    outcome.all_passed = check.all_passed;
+                    outcome.failure_summary = check.failure_summary;
+                }
+                TrackCheckStep::Model { model, instructions } => {
+                    let diff = self.read_attempt_diff(attempt).await;
+                    let verdicts = self.run_stage_review(
+                        task, attempt, stage, std::slice::from_ref(model), instructions, rules, &diff,
+                        iteration, &cwd.to_string_lossy(),
+                    ).await?;
+                    let evaluation = task_review::aggregate_council(verdicts, CouncilQuorum::Unanimous);
+                    outcome.all_passed = evaluation.approved;
+                    outcome.failure_summary = evaluation.merged_change_request;
+                    attempt.review_verdicts.extend(evaluation.verdicts);
+                }
+            }
+            if !outcome.all_passed {
+                break;
+            }
+        }
+        Ok(outcome)
+    }
+
+    fn create_stage_chat(
+        &self, task: &ProjectTask, slot: &ModelSlot, cwd: &str, sandbox: SandboxLevel, access: AccessMode,
+    ) -> Result<String, EngineError> {
+        let chat = if sandbox == SandboxLevel::ReadOnly {
+            format!("task-run-review-{}", new_id())
+        } else {
+            format!("task-run-{}", new_id())
+        };
+        let space = self.resolve_project_space(&task.project_id);
+        let parent = (!matches!(task.origin_chat_id.as_str(), "standalone" | "manual" | ""))
+            .then(|| task.origin_chat_id.clone());
+        self.inner.workspace.create_chat_hosted(
+            &chat, space.as_ref().map(|space| space.id.as_str()), Some(self.inner.tasks.device_id()),
+            None, Some(ChatConfig {
+                harness: slot.harness,
+                model: (!slot.model.is_empty()).then(|| slot.model.clone()),
+                reasoning: slot.effort.as_deref().and_then(task_review::parse_reasoning),
+                model_options: Default::default(),
+                sandbox, access, plan: false,
+            }), Some(cwd.to_owned()), parent, Some(ChildKind::Subagent),
+        )?;
+        lock(&self.inner.active_children).entry(task.id.clone()).or_default().push(chat.clone());
+        Ok(chat)
+    }
+
+    async fn run_stage_review(
+        &self, task: &ProjectTask, attempt: &mut AttemptRun, stage: &ResolvedSdlcStage,
+        models: &[ModelSlot], instructions: &str, rules: &ProjectRules, diff: &str,
+        iteration: u8, cwd: &str,
+    ) -> Result<Vec<zeron_proto::ReviewVerdict>, EngineError> {
+        let prompt = task_review::build_single_review_prompt(
+            instructions, rules, task, diff, &attempt.ci_results,
+        );
+        let mut agents = Vec::with_capacity(models.len());
+        for model in models {
+            let chat_id = self.create_stage_chat(task, model, cwd, SandboxLevel::ReadOnly, AccessMode::Supervised)?;
+            agents.push(StageAgent { chat_id, model: model.clone() });
+        }
+        attempt.stage_traces.entry(stage.id.clone()).or_default().agents.extend(agents.iter().cloned());
+        self.persist_attempt(&task.project_id, &task.id, attempt)?;
+        join_all(agents.iter().map(|agent| async {
+            let message_id = format!("msg-{}", new_id());
+            let doc = self.inner.doc_host.open(&agent.chat_id)?;
+            let request = RunRequest {
+                mcp: None,
+                prompt: prompt.clone(),
+                harness: Some(agent.model.harness),
+                model: (!agent.model.model.is_empty()).then(|| agent.model.model.clone()),
+                reasoning: agent.model.effort.as_deref().and_then(task_review::parse_reasoning),
+                model_options: Default::default(),
+                cwd: cwd.to_owned(),
+                sandbox: SandboxLevel::ReadOnly,
+                auto_approve: false,
+                access: AccessMode::Supervised,
+                plan: false,
+                code_mode: false,
+                zeron_mcp_only: false,
+                attachments: Vec::new(),
+                resume: None,
+                worktree: None,
+                env: Default::default(),
+                extra_mcp: Vec::new(),
+            };
+            let started = now_ms();
+            self.inner.doc_host.queue_command(&agent.chat_id, SessionCommandPayload::Run {
+                request, message_id: message_id.clone(),
+            })?;
+            let mut sessions = self.inner.sessions.watch_sessions();
+            let outcome = tokio::time::timeout(CHILD_SETTLE_TIMEOUT, sessions.wait_for(|rows| {
+                rows.iter().any(|row| row.chat_id == agent.chat_id && row.status != SessionStatus::Working
+                    && row.last_turn_outcome.as_ref().is_some_and(|o| o.finished_at.timestamp_millis() >= started))
+            })).await;
+            let completed = matches!(outcome, Ok(Ok(rows)) if rows.iter().any(|row| row.chat_id == agent.chat_id
+                && row.last_turn_outcome.as_ref().is_some_and(|o| o.status == DoneStatus::Completed)));
+            if !completed {
+                let _ = self.inner.doc_host.queue_command(&agent.chat_id, SessionCommandPayload::Interrupt {});
+                return Err(EngineError::Other(format!("Stage '{}' agent did not complete.", stage.name)));
+            }
+            let messages = doc.watch_messages();
+            let messages = messages.borrow();
+            let raw = messages.entries.iter().skip_while(|row| row.id != message_id).skip(1)
+                .take_while(|row| row.role != MessageRole::User)
+                .filter(|row| row.role == MessageRole::Assistant)
+                .flat_map(|row| row.parts.iter().filter_map(|part| match part {
+                    MessagePart::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })).collect::<Vec<_>>().join("\n");
+            Ok(task_review::parse_review_verdict(&agent.model, &raw, iteration))
+        })).await.into_iter().collect()
+    }
+
     async fn run_work_stage_turn(
         &self,
         task: &ProjectTask,
         mut attempt: AttemptRun,
+        stage: &ResolvedSdlcStage,
         slot: &ModelSlot,
         prompt: &str,
+        primary: bool,
     ) -> Result<AttemptRun, EngineError> {
-        let chat_id = attempt
-            .child_chat_id
-            .clone()
-            .ok_or_else(|| EngineError::Other("attempt missing child_chat_id".into()))?;
         let cwd = attempt
             .worktree_path
             .clone()
             .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned());
+        let access = self.implementer_access(&task.project_id, slot.harness)?;
+        let chat_id = if let Some(agent) = attempt.stage_traces.get(&stage.id).and_then(|trace| trace.agents.first()) {
+            agent.chat_id.clone()
+        } else {
+            let chat_id = if primary {
+                attempt.child_chat_id.clone()
+                    .ok_or_else(|| EngineError::Other("attempt missing child_chat_id".into()))?
+            } else {
+                self.create_stage_chat(task, slot, &cwd, SandboxLevel::WorkspaceWrite, access)?
+            };
+            attempt.stage_traces.entry(stage.id.clone()).or_default().agents.push(StageAgent {
+                chat_id: chat_id.clone(), model: slot.clone(),
+            });
+            chat_id
+        };
 
         attempt.status = AttemptStatus::Running;
+        attempt.active_stage_id = Some(stage.id.clone());
         attempt.updated_at = now_ms();
         self.persist_attempt(&task.project_id, &task.id, &attempt)?;
 
@@ -747,8 +1292,8 @@ impl TaskRunner {
             model_options: serde_json::Map::new(),
             cwd: cwd.clone(),
             sandbox: SandboxLevel::WorkspaceWrite,
-            auto_approve: true,
-            access: AccessMode::FullAccess,
+            auto_approve: access.is_full_access(),
+            access,
             plan: false,
             code_mode: false,
             zeron_mcp_only: false,
@@ -767,7 +1312,7 @@ impl TaskRunner {
         )?;
 
         let settled = self
-            .wait_for_child_turn(&task.project_id, &task.id, &chat_id, Path::new(&cwd))
+            .wait_for_child_turn(&task.project_id, &task.id, task.attempt_generation, &chat_id, Path::new(&cwd))
             .await?;
         if !settled {
             attempt.status = AttemptStatus::Failed;
@@ -783,7 +1328,7 @@ impl TaskRunner {
                 diff.deletions
             ));
             let paths: Vec<String> = diff.files.iter().map(|f| f.path.clone()).collect();
-            self.record_touched_paths(&task.project_id, &task.id, &paths);
+            self.record_touched_paths(&task.project_id, &task.id, task.attempt_generation, &paths);
         }
 
         attempt.status = AttemptStatus::Passed;
@@ -793,12 +1338,19 @@ impl TaskRunner {
     fn set_current_stage(
         &self,
         project_id: &str,
-        task_id: &str,
+        task_id: &str, generation: u64,
         stage_id: Option<&str>,
         stage_name: Option<&str>,
     ) -> Result<(), EngineError> {
         self.inner.tasks.mutate_doc(project_id, |doc| {
-            if let Some(mut task) = doc.get_task(task_id) {
+            let task = doc.get_task(task_id).ok_or_else(|| EngineError::Other("Task removed.".into()))?;
+            if !task.status.is_running() || task.stop_intent.is_some()
+                || task.attempt_generation != generation
+            {
+                return Err(EngineError::Other("This attempt is no longer active.".into()));
+            }
+            {
+                let mut task = task;
                 task.current_stage_id = stage_id.map(str::to_owned);
                 task.current_stage_name = stage_name.map(str::to_owned);
                 task.updated_at = now_ms();
@@ -812,7 +1364,7 @@ impl TaskRunner {
     async fn run_single_topology(
         &self,
         task: &ProjectTask,
-        space: Option<&(String, String)>,
+        space: Option<&TaskSpace>,
         rules: &ProjectRules,
         impl_instructions: &str,
         output_rules: &str,
@@ -854,26 +1406,23 @@ impl TaskRunner {
                             .error
                             .unwrap_or_else(|| "Implementation or CI gate failed".into()),
                     },
+                    integration_requested: false,
                     summary: format!("Task '{}' failed during implementation/CI.", task.title),
                 });
             }
 
             let Some(rev_slot) = reviewer else {
                 attempt.status = AttemptStatus::Passed;
-                let status = if task.auto_merge {
-                    TaskStatus::Completed
-                } else {
-                    TaskStatus::NeedsHumanReview
-                };
                 return Ok(TopologyOutcome {
                     attempts: vec![attempt.clone()],
                     selected_attempt_id: Some(attempt.id.clone()),
-                    status,
+                    status: TaskStatus::NeedsHumanReview,
+                    integration_requested: task.auto_merge,
                     summary: format!("Task '{}' passed CI and is ready.", task.title),
                 });
             };
 
-            self.set_task_status(&task.project_id, &task.id, TaskStatus::InReview)?;
+            self.set_task_status(&task.project_id, &task.id, task.attempt_generation, TaskStatus::InReview)?;
             attempt.status = AttemptStatus::InReview;
             self.persist_attempt(&task.project_id, &task.id, &attempt)?;
 
@@ -903,15 +1452,11 @@ impl TaskRunner {
 
             if approved {
                 attempt.status = AttemptStatus::Passed;
-                let status = if task.auto_merge {
-                    TaskStatus::Completed
-                } else {
-                    TaskStatus::NeedsHumanReview
-                };
                 return Ok(TopologyOutcome {
                     attempts: vec![attempt.clone()],
                     selected_attempt_id: Some(attempt.id.clone()),
-                    status,
+                    status: TaskStatus::NeedsHumanReview,
+                    integration_requested: task.auto_merge,
                     summary: format!("Task '{}' approved by reviewer on iter {iter}.", task.title),
                 });
             }
@@ -924,6 +1469,7 @@ impl TaskRunner {
             attempts: vec![attempt],
             selected_attempt_id: None,
             status: TaskStatus::NeedsHumanReview,
+            integration_requested: false,
             summary: format!(
                 "Task '{}' reached max review iterations ({max_review}) and needs human review.",
                 task.title
@@ -935,7 +1481,7 @@ impl TaskRunner {
     async fn run_multi_impl_topology(
         &self,
         task: &ProjectTask,
-        space: Option<&(String, String)>,
+        space: Option<&TaskSpace>,
         rules: &ProjectRules,
         impl_instructions: &str,
         output_rules: &str,
@@ -949,7 +1495,7 @@ impl TaskRunner {
             let runner = self.clone();
             let label = format!("Impl {} ({:?})", idx + 1, slot.harness);
             async move {
-                let attempt = runner.init_attempt(task, &label, Some(idx as u32 + 1), slot, space).await?;
+                let attempt = runner.init_attempt_in_workspace(task, &label, Some(idx as u32 + 1), slot, space, implementers.len() > 1).await?;
                 runner
                     .run_implementer_and_ci(task, attempt, ci_commands, impl_instructions, output_rules, None)
                     .await
@@ -971,11 +1517,12 @@ impl TaskRunner {
                 status: TaskStatus::Failed {
                     reason: "All implementation attempts failed to initialize".into(),
                 },
+                integration_requested: false,
                 summary: format!("All implementations for '{}' failed.", task.title),
             });
         }
 
-        self.set_task_status(&task.project_id, &task.id, TaskStatus::InReview)?;
+        self.set_task_status(&task.project_id, &task.id, task.attempt_generation, TaskStatus::InReview)?;
         let mut diffs = Vec::with_capacity(attempts.len());
         for a in &attempts {
             diffs.push(self.read_attempt_diff(a).await);
@@ -1020,7 +1567,7 @@ impl TaskRunner {
             }
         }
 
-        let auto_complete = task.auto_merge
+        let integration_requested = task.auto_merge
             && matches!(
                 selection_mode,
                 SelectionMode::ReviewerPicksBest | SelectionMode::SynthesizeBest
@@ -1030,11 +1577,8 @@ impl TaskRunner {
         Ok(TopologyOutcome {
             attempts,
             selected_attempt_id: winner_id,
-            status: if auto_complete {
-                TaskStatus::Completed
-            } else {
-                TaskStatus::NeedsHumanReview
-            },
+            status: TaskStatus::NeedsHumanReview,
+            integration_requested,
             summary: comparison.summary,
         })
     }
@@ -1043,7 +1587,7 @@ impl TaskRunner {
     async fn run_council_topology(
         &self,
         task: &ProjectTask,
-        space: Option<&(String, String)>,
+        space: Option<&TaskSpace>,
         rules: &ProjectRules,
         impl_instructions: &str,
         output_rules: &str,
@@ -1080,11 +1624,12 @@ impl TaskRunner {
                     status: TaskStatus::Failed {
                         reason: "CI gate failed before council review".into(),
                     },
+                    integration_requested: false,
                     summary: format!("Task '{}' failed CI before council review.", task.title),
                 });
             }
 
-            self.set_task_status(&task.project_id, &task.id, TaskStatus::InReview)?;
+            self.set_task_status(&task.project_id, &task.id, task.attempt_generation, TaskStatus::InReview)?;
             let diff_text = self.read_attempt_diff(&attempt).await;
             let work_dir = attempt
                 .worktree_path
@@ -1107,9 +1652,10 @@ impl TaskRunner {
             });
             let mut verdicts = Vec::new();
             for res in join_all(rev_futs).await {
-                if let Ok(v) = res {
-                    verdicts.push(v);
-                }
+                verdicts.push(res?);
+            }
+            if verdicts.is_empty() {
+                return Err(EngineError::Other("The review council has no reviewers.".into()));
             }
             let eval = task_review::aggregate_council(verdicts, quorum);
             attempt.review_verdicts.extend(eval.verdicts);
@@ -1117,15 +1663,11 @@ impl TaskRunner {
 
             if eval.approved {
                 attempt.status = AttemptStatus::Passed;
-                let status = if task.auto_merge {
-                    TaskStatus::Completed
-                } else {
-                    TaskStatus::NeedsHumanReview
-                };
                 return Ok(TopologyOutcome {
                     attempts: vec![attempt.clone()],
                     selected_attempt_id: Some(attempt.id.clone()),
-                    status,
+                    status: TaskStatus::NeedsHumanReview,
+                    integration_requested: task.auto_merge,
                     summary: format!("Task '{}' passed Review Council ({quorum:?}).", task.title),
                 });
             }
@@ -1137,6 +1679,7 @@ impl TaskRunner {
             attempts: vec![attempt],
             selected_attempt_id: None,
             status: TaskStatus::NeedsHumanReview,
+            integration_requested: false,
             summary: format!("Task '{}' did not achieve council quorum within {max_review} iterations.", task.title),
         })
     }
@@ -1145,7 +1688,7 @@ impl TaskRunner {
     async fn run_pairs_topology(
         &self,
         task: &ProjectTask,
-        space: Option<&(String, String)>,
+        space: Option<&TaskSpace>,
         rules: &ProjectRules,
         impl_instructions: &str,
         output_rules: &str,
@@ -1159,7 +1702,7 @@ impl TaskRunner {
             async move {
                 let label = format!("Pair {}", pair.index);
                 let mut attempt = runner
-                    .init_attempt(task, &label, Some(pair.index), &pair.implementer, space)
+                    .init_attempt_in_workspace(task, &label, Some(pair.index), &pair.implementer, space, pairs.len() > 1)
                     .await?;
                 let mut feedback: Option<String> = None;
                 let max_review = task.verification.max_review_iterations.max(1);
@@ -1222,18 +1765,15 @@ impl TaskRunner {
             .iter()
             .find(|a| a.status == AttemptStatus::Passed)
             .map(|a| a.id.clone());
-        let auto_complete = task.auto_merge
+        let integration_requested = task.auto_merge
             && matches!(selection_mode, SelectionMode::TaskManagerOrMetaReviewerPicks)
             && passing.is_some();
 
         Ok(TopologyOutcome {
             attempts,
             selected_attempt_id: passing,
-            status: if auto_complete {
-                TaskStatus::Completed
-            } else {
-                TaskStatus::NeedsHumanReview
-            },
+            status: TaskStatus::NeedsHumanReview,
+            integration_requested,
             summary: format!(
                 "Completed {} implementation-review pairs for '{}'.",
                 pairs.len(),
@@ -1248,36 +1788,50 @@ impl TaskRunner {
         label: &str,
         pair_index: Option<u32>,
         slot: &ModelSlot,
-        space: Option<&(String, String)>,
+        space: Option<&TaskSpace>,
+    ) -> Result<AttemptRun, EngineError> {
+        self.init_attempt_in_workspace(task, label, pair_index, slot, space, false).await
+    }
+
+    async fn init_attempt_in_workspace(
+        &self,
+        task: &ProjectTask,
+        label: &str,
+        pair_index: Option<u32>,
+        slot: &ModelSlot,
+        space: Option<&TaskSpace>,
+        require_worktree: bool,
     ) -> Result<AttemptRun, EngineError> {
         let now = now_ms();
         let attempt_id = format!("att-{}", new_id());
+        let access = self.implementer_access(&task.project_id, slot.harness)?;
         let (worktree_path, branch) = match space {
-            Some((_, repo_path)) => {
-                let p = Path::new(repo_path);
-                if self.inner.repos.is_repo(p).await {
-                    let base = self
-                        .inner
-                        .repos
-                        .current_branch(p)
-                        .await
-                        .unwrap_or_else(|_| "HEAD".to_owned());
-                    match self.inner.repos.create_worktree(p, &base).await {
-                        Ok(wt) => (Some(wt.path), Some(wt.branch)),
-                        Err(_) => (Some(repo_path.clone()), None),
+            Some(space) => {
+                if let Some(base) = &space.base
+                    && space.checkout_chat.is_none()
+                {
+                    let wt = self.inner.repos.create_task_worktree(Path::new(&space.path), base, space.named).await
+                        .map_err(|e| EngineError::Other(format!("Could not isolate {label}: {e}")))?;
+                    if crate::task_git::tip(Path::new(&wt.path), None).await? != *base {
+                        return Err(EngineError::Other("Isolated checkout started at the wrong commit.".into()));
                     }
+                    (Some(wt.path), space.named.then_some(wt.branch))
                 } else {
-                    (Some(repo_path.clone()), None)
+                    (Some(space.path.clone()), None)
                 }
             }
             None => (None, None),
         };
+        if require_worktree && space.and_then(|s| s.base.as_ref()).is_none() {
+            return Err(EngineError::Other("Parallel implementation tracks require an isolated Git workspace.".into()));
+        }
 
-        let child_chat_id = format!("task-run-{}", new_id());
-        let space_id = space.map(|(id, _)| id.as_str());
+        let child_chat_id = space.and_then(|s| s.checkout_chat.clone())
+            .unwrap_or_else(|| format!("task-run-{}", new_id()));
+        let space_id = space.map(|s| s.id.as_str());
         let cwd = worktree_path
             .clone()
-            .or_else(|| space.map(|(_, p)| p.clone()))
+            .or_else(|| space.map(|s| s.path.clone()))
             .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned());
         let config = ChatConfig {
             harness: slot.harness,
@@ -1285,7 +1839,7 @@ impl TaskRunner {
             reasoning: None,
             model_options: serde_json::Map::new(),
             sandbox: SandboxLevel::WorkspaceWrite,
-            access: AccessMode::FullAccess,
+            access,
             plan: false,
         };
         let parent = (task.origin_chat_id != "standalone" && task.origin_chat_id != "manual")
@@ -1306,13 +1860,23 @@ impl TaskRunner {
             .push(child_chat_id.clone());
 
         Ok(AttemptRun {
+            workflow_track_id: None,
+            usage: None,
             id: attempt_id,
             label: label.to_owned(),
             pair_index,
             implementer: slot.clone(),
             child_chat_id: Some(child_chat_id),
+            stage_traces: Default::default(),
+            active_stage_id: None,
             worktree_path,
             branch,
+            verified_version: None,
+            delivery_started_at: None,
+            base_revision: space.and_then(|s| s.capture_base.clone().or_else(|| s.base.clone())),
+            candidate_revision: None,
+            generation: task.attempt_generation,
+            superseded: false,
             status: AttemptStatus::Queued,
             ci_retries: 0,
             review_iteration: 0,
@@ -1323,6 +1887,22 @@ impl TaskRunner {
             created_at: now,
             updated_at: now,
         })
+    }
+
+    fn implementer_access(&self, project: &str, harness: zeron_proto::HarnessId) -> Result<AccessMode, EngineError> {
+        let requested = self.inner.tasks.settings().execution.effective_for(project).access.unwrap_or_default();
+        if requested.is_full_access() {
+            return Ok(requested);
+        }
+        let adapter = self.inner.registry.resolve(harness)?;
+        let modes = adapter.access_modes();
+        if modes.contains(&requested) {
+            return Ok(requested);
+        }
+        Err(EngineError::Other(format!(
+            "This agent cannot use {} for the task. Choose another agent or autonomy profile.",
+            requested.label()
+        )))
     }
 
     async fn run_implementer_and_ci(
@@ -1344,6 +1924,7 @@ impl TaskRunner {
             .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().into_owned());
 
         let mut prompt = build_implementer_prompt(task, impl_instructions, output_rules, review_feedback);
+        let access = self.implementer_access(&task.project_id, attempt.implementer.harness)?;
         let max_ci = if task.verification.run_ci_gate {
             task.verification.max_ci_retries
         } else {
@@ -1366,8 +1947,8 @@ impl TaskRunner {
                 model_options: serde_json::Map::new(),
                 cwd: cwd.clone(),
                 sandbox: SandboxLevel::WorkspaceWrite,
-                auto_approve: true,
-                access: AccessMode::FullAccess,
+                auto_approve: access.is_full_access(),
+                access,
                 plan: false,
                 code_mode: false,
                 zeron_mcp_only: false,
@@ -1387,7 +1968,7 @@ impl TaskRunner {
 
             // Watch session completion + mid-flight touched_paths scope expansion.
             let settled = self
-                .wait_for_child_turn(&task.project_id, &task.id, &chat_id, Path::new(&cwd))
+                .wait_for_child_turn(&task.project_id, &task.id, task.attempt_generation, &chat_id, Path::new(&cwd))
                 .await?;
             if !settled {
                 attempt.status = AttemptStatus::Failed;
@@ -1404,7 +1985,7 @@ impl TaskRunner {
                     diff.deletions
                 ));
                 let paths: Vec<String> = diff.files.iter().map(|f| f.path.clone()).collect();
-                self.record_touched_paths(&task.project_id, &task.id, &paths);
+                self.record_touched_paths(&task.project_id, &task.id, task.attempt_generation, &paths);
             }
 
             if !task.verification.run_ci_gate || ci_commands.is_empty() {
@@ -1412,12 +1993,12 @@ impl TaskRunner {
                 return Ok(attempt);
             }
 
-            self.set_task_status(&task.project_id, &task.id, TaskStatus::VerifyingCi)?;
+            self.set_task_status(&task.project_id, &task.id, task.attempt_generation, TaskStatus::VerifyingCi)?;
             attempt.status = AttemptStatus::VerifyingCi;
             self.persist_attempt(&task.project_id, &task.id, &attempt)?;
 
             let ci_out = ci_gate::run_ci_gate(Path::new(&cwd), ci_commands).await;
-            attempt.ci_results = ci_out.results;
+            attempt.ci_results.extend(ci_out.results);
             if ci_out.all_passed {
                 attempt.status = AttemptStatus::Passed;
                 return Ok(attempt);
@@ -1444,7 +2025,7 @@ impl TaskRunner {
     async fn wait_for_child_turn(
         &self,
         project_id: &str,
-        task_id: &str,
+        task_id: &str, generation: u64,
         chat_id: &str,
         worktree_dir: &Path,
     ) -> Result<bool, EngineError> {
@@ -1462,7 +2043,7 @@ impl TaskRunner {
             {
                 if session.status == SessionStatus::Working {
                     saw_working = true;
-                } else if saw_working && session.status == SessionStatus::Idle {
+                } else if saw_working && session.status == SessionStatus::Idle && session.waiting.is_none() {
                     let ok = session
                         .last_turn_outcome
                         .is_none_or(|o| o.status == DoneStatus::Completed);
@@ -1479,7 +2060,7 @@ impl TaskRunner {
                 _ = scope_tick.tick() => {
                     if let Ok(diff) = capture_diff(&self.inner.repos, worktree_dir).await {
                         let paths: Vec<String> = diff.files.iter().map(|f| f.path.clone()).collect();
-                        self.record_touched_paths(project_id, task_id, &paths);
+                        self.record_touched_paths(project_id, task_id, generation, &paths);
                     }
                 }
                 changed = rx.changed() => {
@@ -1491,22 +2072,29 @@ impl TaskRunner {
         }
     }
 
-    fn record_touched_paths(&self, project_id: &str, task_id: &str, paths: &[String]) {
+    fn record_touched_paths(&self, project_id: &str, task_id: &str, generation: u64, paths: &[String]) {
         if paths.is_empty() {
             return;
         }
         let mut newly_expanded = Vec::new();
         let _ = self.inner.tasks.mutate_doc(project_id, |doc| {
-            if let Some(mut task) = doc.get_task(task_id) {
+            let task = doc.get_task(task_id).ok_or_else(|| EngineError::Other("Task removed.".into()))?;
+            if !task.status.is_running() || task.stop_intent.is_some()
+                || task.attempt_generation != generation
+            {
+                return Err(EngineError::Other("This attempt is no longer active.".into()));
+            }
+            {
+                let mut task = task;
                 for p in paths {
                     if !task.touched_paths.contains(p) {
                         task.touched_paths.push(p.clone());
-                        if !task.expected_paths.iter().any(|exp| path_matches(exp, p)) {
+                        if !task.expected_paths.iter().any(|exp| crate::task_git::matches_scope(exp, p)) {
                             newly_expanded.push(p.clone());
                         }
                     }
                 }
-                if !newly_expanded.is_empty() {
+                if !paths.is_empty() {
                     task.updated_at = now_ms();
                     doc.upsert_task(&task)?;
                 }
@@ -1534,7 +2122,7 @@ impl TaskRunner {
             .unwrap_or_default()
     }
 
-    fn resolve_project_space(&self, project_id: &str) -> Option<(String, String)> {
+    fn resolve_project_space(&self, project_id: &str) -> Option<TaskSpace> {
         let local_device = self.inner.tasks.device_id();
         let spaces = self.inner.workspace.read_spaces().ok()?;
         spaces
@@ -1543,17 +2131,24 @@ impl TaskRunner {
                 s.device_id == local_device
                     && (s.repository_id.as_deref() == Some(project_id) || s.id == project_id)
             })
-            .map(|s| (s.id, s.path))
+            .map(|s| TaskSpace { named: false, id: s.id, path: s.path, base: None, capture_base: None, checkout_chat: None })
     }
 
     fn set_task_status(
         &self,
         project_id: &str,
-        task_id: &str,
+        task_id: &str, generation: u64,
         status: TaskStatus,
     ) -> Result<(), EngineError> {
         self.inner.tasks.mutate_doc(project_id, |doc| {
-            if let Some(mut task) = doc.get_task(task_id) {
+            let task = doc.get_task(task_id).ok_or_else(|| EngineError::Other("Task removed.".into()))?;
+            if !task.status.is_running() || task.stop_intent.is_some()
+                || task.attempt_generation != generation
+            {
+                return Err(EngineError::Other("This attempt is no longer active.".into()));
+            }
+            {
+                let mut task = task;
                 task.status = status;
                 task.updated_at = now_ms();
                 doc.upsert_task(&task)?;
@@ -1568,8 +2163,17 @@ impl TaskRunner {
         task_id: &str,
         attempt: &AttemptRun,
     ) -> Result<(), EngineError> {
+        let mut attempt = attempt.clone();
+        self.refresh_usage(&mut attempt);
         self.inner.tasks.mutate_doc(project_id, |doc| {
-            if let Some(mut task) = doc.get_task(task_id) {
+            let task = doc.get_task(task_id).ok_or_else(|| EngineError::Other("Task removed.".into()))?;
+            if !task.status.is_running() || task.stop_intent.is_some()
+                || task.attempt_generation != attempt.generation
+            {
+                return Err(EngineError::Other("This attempt is no longer active.".into()));
+            }
+            {
+                let mut task = task;
                 if let Some(existing) = task.attempts.iter_mut().find(|a| a.id == attempt.id) {
                     *existing = attempt.clone();
                 } else {
@@ -1586,15 +2190,40 @@ impl TaskRunner {
         &self,
         project_id: &str,
         task_id: &str,
+        claimed_generation: u64,
         reason: &str,
     ) -> Result<(), EngineError> {
-        self.set_task_status(
-            project_id,
-            task_id,
-            TaskStatus::Failed {
-                reason: reason.to_owned(),
-            },
-        )
+        self.inner.tasks.mutate_doc(project_id, |doc| {
+            if let Some(mut task) = doc.get_task(task_id)
+                && task.attempt_generation == claimed_generation
+                && task.status.is_running()
+                && task.stop_intent.is_none()
+                && task.removed_from_board_at.is_none()
+            {
+                if task.revision_request.take().is_some() {
+                    task.status = TaskStatus::NeedsHumanReview;
+                    task.manager_note = Some(format!("Revision failed: {reason}"));
+                    for attempt in &mut task.attempts {
+                        if attempt.generation == claimed_generation {
+                            attempt.status = AttemptStatus::Failed;
+                            attempt.error = Some(reason.to_owned());
+                            attempt.active_stage_id = None;
+                        } else if !attempt.superseded {
+                            attempt.generation = claimed_generation;
+                            attempt.verified_version = None;
+                        }
+                    }
+                    task.current_stage_id = None;
+                    task.current_stage_name = None;
+                } else {
+                    task.status = TaskStatus::Failed { reason: reason.to_owned() };
+                }
+                task.version = task.version.saturating_add(1);
+                task.updated_at = now_ms();
+                doc.upsert_task(&task)?;
+            }
+            Ok(())
+        })
     }
 
     async fn notify_origin_chat(&self, task: &ProjectTask, status: &TaskStatus, summary: &str) {
@@ -1614,11 +2243,12 @@ impl TaskRunner {
     }
 }
 
-struct TopologyOutcome {
-    attempts: Vec<AttemptRun>,
-    selected_attempt_id: Option<String>,
-    status: TaskStatus,
-    summary: String,
+pub(crate) struct TopologyOutcome {
+    pub attempts: Vec<AttemptRun>,
+    pub selected_attempt_id: Option<String>,
+    pub status: TaskStatus,
+    pub integration_requested: bool,
+    pub summary: String,
 }
 
 fn build_stage_work_prompt(
@@ -1656,7 +2286,7 @@ fn build_implementer_prompt(
             .join("\n")
     };
     let mut prompt = format!(
-        "Implement the following task in this repository.\n\n\
+        "Implement only this assignment. Do not propose subtasks or dispatch other workers.\n\n\
          Title: {title}\n\
          Domain: {domain}\n\
          Goal: {goal}\n\n\
@@ -1665,6 +2295,12 @@ fn build_implementer_prompt(
         domain = task.domain.display_label(),
         goal = task.goal,
     );
+    prompt.push_str(&format!("\nTask {} from chat {} / turn {}.\nDependencies: {}\nExpected files: {}\nChecks: {}\n",
+        task.id, task.origin_chat_id, task.origin_turn_id, task.declared_deps.join(", "),
+        task.expected_paths.join(", "), task.verification.commands.join(", ")));
+    for item in &task.architectural_assumptions {
+        prompt.push_str(&format!("\nProject context: {item}\n"));
+    }
     if !impl_instructions.trim().is_empty() {
         prompt.push_str(&format!(
             "\n## Implementation Instructions\n{}\n",
@@ -1698,11 +2334,277 @@ fn build_implementer_prompt(
     prompt
 }
 
-fn path_matches(pattern: &str, candidate: &str) -> bool {
-    let p = pattern.trim().trim_end_matches('*');
-    candidate == pattern || (!p.is_empty() && candidate.starts_with(p))
-}
-
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project_tasks::ProposedTaskInput;
+    use zeron_proto::{HarnessId, TaskDomain};
+
+    #[test]
+    fn task_expansion_preserves_track_identity_and_council() {
+        let model = |name: &str| ModelSlot {
+            harness: HarnessId::Mock, model: name.into(), effort: None, fast: None, device_target: None,
+        };
+        let first = ProposalTrack { id: 7, implementer: None, implementers: vec![model("a"), model("b")],
+            implementer_council: false, ..Default::default() };
+        let second = ProposalTrack { id: 9, implementer_council: true, ..first.clone() };
+        let runs = expand_implementation_tracks(&[first, second], &[]);
+        assert_eq!(runs.iter().map(|(origin, run)| (*origin, run.id)).collect::<Vec<_>>(), [(7,1), (7,2), (9,3)]);
+        assert_eq!(runs[0].1.implementers, vec![model("a")]);
+        assert_eq!(runs[1].1.implementers, vec![model("b")]);
+        assert_eq!(runs[2].1.implementers.len(), 2);
+    }
+
+    fn setup_runner(dir: &tempfile::TempDir) -> (Arc<zeron_sync::DocsStore>, DocHost, ProjectTasksHost, TaskRunner) {
+        let store = Arc::new(zeron_sync::DocsStore::open(dir.path()).unwrap());
+        let doc_host = DocHost::new(
+            store.clone(),
+            crate::doc_host::DocHostConfig {
+                device_id: "dev-1".into(),
+                default_harness: Some(HarnessId::Mock),
+                edge: None,
+            },
+        );
+        let tasks = ProjectTasksHost::open(dir.path(), store.clone(), doc_host.clone(), "dev-1", "user-1");
+        let registry = Arc::new(HarnessRegistry::default());
+        let journal = Arc::new(crate::run_journal::RunJournal::open(dir.path().join("journals")).unwrap());
+        let sessions = SessionsEngine::new("dev-1".into(), journal, registry.clone());
+        let workspace = WorkspaceHost::open(
+            store.clone(),
+            crate::workspace_host::WorkspaceHostConfig {
+                device_id: "dev-1".into(),
+                device_name: "Dev".into(),
+                platform: "windows".into(),
+                org_id: "org-1".into(),
+                user_id: "user-1".into(),
+                edge: None,
+                local_only: true,
+            },
+        )
+        .unwrap();
+        let runner = TaskRunner::new(
+            tasks.clone(),
+            sessions,
+            doc_host.clone(),
+            workspace,
+            registry,
+            Repos::new(dir.path(), "dev-1"),
+            dir.path().to_path_buf(),
+            ViewportFocus::default(),
+        );
+        (store, doc_host, tasks, runner)
+    }
+
+    #[tokio::test]
+    async fn claim_race_allows_only_one_and_late_write_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, docs, tasks, runner) = setup_runner(&dir);
+
+        let (_, created) = tasks
+            .propose_subtasks(
+                "proj-1",
+                "standalone",
+                None,
+                vec![
+                    ProposedTaskInput {
+                        title: "A".into(),
+                        domain: TaskDomain::Backend,
+                        goal: "Add field".into(),
+                        acceptance_criteria: Vec::new(),
+                        architectural_assumptions: Vec::new(),
+                        expected_paths: Vec::new(),
+                        depends_on: Vec::new(),
+                        execution: None,
+                        verification: None,
+                        auto_merge: Some(true),
+                        priority: None,
+                    },
+                    ProposedTaskInput {
+                        title: "B".into(),
+                        domain: TaskDomain::Frontend,
+                        goal: "Read field".into(),
+                        acceptance_criteria: Vec::new(),
+                        architectural_assumptions: Vec::new(),
+                        expected_paths: Vec::new(),
+                        depends_on: vec![serde_json::json!(0)],
+                        execution: None,
+                        verification: None,
+                        auto_merge: None,
+                        priority: None,
+                    },
+                ],
+                None,
+            )
+            .unwrap();
+        let a_id = created[0].id.clone();
+        let b_id = created[1].id.clone();
+
+        tasks
+            .mutate_doc("proj-1", |doc| {
+                let mut a = doc.get_task(&a_id).unwrap();
+                a.status = TaskStatus::Queued;
+                doc.upsert_task(&a)?;
+                let mut b = doc.get_task(&b_id).unwrap();
+                b.status = TaskStatus::Queued;
+                doc.upsert_task(&b)?;
+                Ok(())
+            })
+            .unwrap();
+
+        // B cannot be claimed before A has verified integration receipt on main.
+        assert!(runner.claim_task_for_execution("proj-1", &b_id).unwrap().is_none());
+
+        // Race two claims on A: only the first succeeds.
+        let claim1 = runner.claim_task_for_execution("proj-1", &a_id).unwrap();
+        let claim2 = runner.claim_task_for_execution("proj-1", &a_id).unwrap();
+        assert!(claim1.is_some());
+        assert!(claim2.is_none());
+        let generation = claim1.unwrap().attempt_generation;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        use crate::task_git::{run, capture, deliver, tip};
+        run(root, None, &["init", "-b", "main"]).await.unwrap();
+        std::fs::write(root.join("model"), "old").unwrap();
+        run(root, None, &["add", "model"]).await.unwrap();
+        run(root, None, &["commit", "-m", "base"]).await.unwrap();
+        let base = tip(root, None).await.unwrap();
+        run(root, None, &["checkout", "-b", "feature"]).await.unwrap();
+        std::fs::write(root.join("model"), "new field").unwrap();
+        let (revision, _) = capture(root, &base, "att-auto", &["model".into()]).await.unwrap();
+
+        // Auto-merge outcome records Requested + PendingEffect without marking Completed.
+        let auto_outcome = TopologyOutcome {
+            attempts: vec![AttemptRun {
+                workflow_track_id: None,
+                usage: None,
+                id: "att-auto".into(),
+                label: "Auto".into(),
+                pair_index: None,
+                implementer: ModelSlot {
+                    harness: HarnessId::Mock,
+                    model: "mock".into(),
+                    effort: None,
+                    fast: None,
+                    device_target: None,
+                },
+                child_chat_id: None,
+                stage_traces: Default::default(),
+                active_stage_id: None,
+                worktree_path: None,
+                branch: None,
+                verified_version: None,
+                delivery_started_at: None,
+                base_revision: Some(base.clone()),
+                candidate_revision: Some(revision.clone()),
+                generation,
+                superseded: false,
+                status: AttemptStatus::Passed,
+                ci_retries: 0,
+                review_iteration: 0,
+                ci_results: Vec::new(),
+                review_verdicts: Vec::new(),
+                diff_summary: None,
+                error: None,
+                created_at: 1,
+                updated_at: 1,
+            }],
+            selected_attempt_id: Some("att-auto".into()),
+            status: TaskStatus::NeedsHumanReview,
+            integration_requested: true,
+            summary: "Ready for integration".into(),
+        };
+        assert!(runner.apply_task_outcome("proj-1", &a_id, generation, &auto_outcome).unwrap());
+        let snap = tasks.snapshot("proj-1").unwrap();
+        let a = snap.tasks.iter().find(|t| t.id == a_id).unwrap();
+        assert_eq!(a.status, TaskStatus::NeedsHumanReview);
+        assert_eq!(a.integration_status, Some(IntegrationStatus::Requested));
+        assert!(runner.claim_task_for_execution("proj-1", &b_id).unwrap().is_none());
+
+        assert!(runner.persist_attempt("proj-1", &a_id, &auto_outcome.attempts[0]).is_err());
+        assert!(runner.set_task_status("proj-1", &a_id, generation, TaskStatus::InProgress).is_err());
+        // Late write from obsolete generation is rejected.
+        assert!(!runner.apply_task_outcome("proj-1", &a_id, generation - 1, &auto_outcome).unwrap());
+
+        let request = |version, integrate| serde_json::from_value(serde_json::json!({
+            "projectId": "proj-1", "taskId": a_id, "revision": revision, "target": "main",
+            "commands": [], "expectedVersion": version, "integrate": integrate
+        })).unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        run(root,None,&["clone","--shared","--quiet",".",scratch.path().to_str().unwrap()]).await.unwrap();
+        run(scratch.path(),None,&["checkout","--detach",&revision]).await.unwrap();
+        let commands = vec!["git status --porcelain".to_string()];
+        let check = |retry| crate::task_checks::verify(&tasks,scratch.path(),a,&revision,&commands,retry);
+        let first = check(false).await.unwrap();
+        assert!(first.all_passed);
+        assert_eq!(check(false).await.unwrap().results,first.results);
+        let journal = std::fs::read_dir(tasks.checks_dir()).unwrap().flatten().map(|f|f.path())
+            .find(|p|p.extension().is_some_and(|ext|ext=="json")).unwrap();
+        std::fs::write(journal,r#"{"running":0,"completed":[]}"#).unwrap();
+        assert!(check(false).await.unwrap_err().to_string().contains("unknown_effect"));
+        assert!(check(true).await.unwrap().all_passed);
+        assert!(deliver(&tasks,root,request(a.version,true)).await.is_err());
+        let checked = deliver(&tasks,root,request(a.version,false)).await.unwrap();
+        assert_eq!(tip(root,Some("main")).await.unwrap(),base);
+        assert!(runner.claim_task_for_execution("proj-1", &b_id).unwrap().is_none());
+        let other = tempfile::tempdir().unwrap();
+        run(root,None,&["worktree","add","-q",other.path().to_str().unwrap(),"main"]).await.unwrap();
+        assert!(deliver(&tasks,root,request(checked.version,true)).await.is_err());
+        assert_eq!(tasks.snapshot("proj-1").unwrap().tasks.iter().find(|t| t.id == a_id),Some(&checked));
+        run(root,None,&["worktree","remove",other.path().to_str().unwrap()]).await.unwrap();
+        deliver(&tasks,root,request(checked.version,true)).await.unwrap();
+        assert_eq!(tip(root,Some("main")).await.unwrap(),revision);
+        // Simulate a crash after the ref moved but before saving the receipt.
+        tasks.mutate_doc("proj-1", |doc| {
+            let mut task=doc.get_task(&a_id).unwrap();
+            task.integration_receipts.clear();
+            task.integration_status=Some(IntegrationStatus::Requested);
+            doc.upsert_task(&task)?;
+            Ok(())
+        }).unwrap();
+        assert!(runner.claim_task_for_execution("proj-1", &b_id).unwrap().is_none());
+        for _ in 0..2 {
+            crate::task_git::reconcile(&tasks,root,"proj-1").await.unwrap();
+        }
+        assert_eq!(run(root,None,&["show","main:model"]).await.unwrap(),"new field");
+        assert!(runner.claim_task_for_execution("proj-1", &b_id).unwrap().is_some());
+        assert!(runner.claim_task_for_execution("proj-1", &b_id).unwrap().is_none());
+
+        let snapshot = tasks.snapshot("proj-1").unwrap();
+        let original = snapshot.tasks.iter().find(|t| t.id == a_id).unwrap();
+        let reverse = || serde_json::from_value(serde_json::json!({
+            "projectId": "proj-1", "taskId": a_id, "revision": revision, "target": "main",
+            "commands": [], "expectedVersion": original.version, "integrate": false, "prepareRevert": true
+        })).unwrap();
+        let undo = deliver(&tasks, root, reverse()).await.unwrap();
+        assert_eq!(deliver(&tasks, root, reverse()).await.unwrap(), undo);
+        assert_eq!(tip(root, Some("main")).await.unwrap(), revision);
+        let inverse = undo.attempts[0].candidate_revision.as_deref().unwrap();
+        let selected = tasks.select_attempt("proj-1", &undo.id, &undo.attempts[0].id, Some(undo.version), Some(inverse)).unwrap();
+        let apply = |version, integrate| serde_json::from_value(serde_json::json!({
+            "projectId": "proj-1", "taskId": undo.id, "revision": inverse, "target": "main",
+            "commands": [], "expectedVersion": version, "integrate": integrate
+        })).unwrap();
+        assert!(deliver(&tasks, root, apply(selected.version, true)).await.is_err());
+        let verified = deliver(&tasks, root, apply(selected.version, false)).await.unwrap();
+        deliver(&tasks, root, apply(verified.version, true)).await.unwrap();
+        assert_eq!(run(root, None, &["show", "main:model"]).await.unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(root.join("model")).unwrap(), "new field");
+        let snapshot = tasks.snapshot("proj-1").unwrap();
+        let dependent = snapshot.tasks.iter().find(|t| t.id == b_id).unwrap();
+        assert!(!crate::project_tasks::dependencies_satisfied(dependent, &snapshot.tasks));
+
+        for _ in 0..2 {
+            let reopened = ProjectTasksHost::open(dir.path(),store.clone(),docs.clone(),"dev-1","user-1");
+            let snap = reopened.snapshot("proj-1").unwrap();
+            let interrupted = snap.tasks.iter().find(|t| t.id==b_id).unwrap();
+            assert_eq!(interrupted.status,TaskStatus::NeedsHumanReview);
+            assert!(interrupted.stop_intent.is_some());
+            assert_eq!(snap.tasks.iter().find(|t| t.id==a_id).unwrap().integration_receipts.len(),1);
+        }
+    }
 }

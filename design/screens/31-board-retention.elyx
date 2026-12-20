@@ -1,0 +1,60 @@
+use "../../apps/zgx/fonts/Geist.ttf"
+use "../../apps/zgx/fonts/Geist-SemiBold.ttf"
+import "./theme.elyx" as theme
+import "../../apps/zgx/ui/assets/icons/ui/alt-arrow-down.svg" as svgaltarrowdown
+
+export manual = frame {
+  left: 0px, top: 0px, width: 420px, height: 184px, fill: theme.colors.card,
+  children: [label1, label2, surface3, surface4, label5, glyph6, label7],
+  label1 = text {left: 18px, top: 17px, contents: "Remove completed tasks", font-size: 15, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label2 = text {left: 18px, top: 47px, contents: "Removed tasks remain searchable in history.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface3 = frame {left: 18px, top: 87px, width: 384px, height: 38px, fill: theme.colors.edge, corner-radius: 7px},
+  surface4 = frame {left: 19px, top: 88px, width: 382px, height: 36px, fill: theme.colors.control, corner-radius: 6px},
+  label5 = text {left: 31px, top: 97px, contents: "Manually", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  glyph6 = asset {left: 372px, top: 98px, width: 15px, height: 15px, contents: svgaltarrowdown, fill: theme.colors.muted},
+  label7 = text {left: 18px, top: 145px, contents: "Tasks stay on the board until you remove them.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted}
+}
+
+export scheduled = frame {
+  left: 0px, top: 480px, width: 420px, height: 184px, fill: theme.colors.card,
+  children: [label8, label9, surface10, surface11, label12, glyph13, label14],
+  label8 = text {left: 18px, top: 17px, contents: "Remove completed tasks", font-size: 15, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label9 = text {left: 18px, top: 47px, contents: "Removed tasks remain searchable in history.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface10 = frame {left: 18px, top: 87px, width: 384px, height: 38px, fill: theme.colors.edge, corner-radius: 7px},
+  surface11 = frame {left: 19px, top: 88px, width: 382px, height: 36px, fill: theme.colors.control, corner-radius: 6px},
+  label12 = text {left: 31px, top: 97px, contents: "After 7 days", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  glyph13 = asset {left: 372px, top: 98px, width: 15px, height: 15px, contents: svgaltarrowdown, fill: theme.colors.muted},
+  label14 = text {left: 18px, top: 145px, contents: "Only completed tasks are removed automatically.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted}
+}
+
+export custom = frame {
+  left: 0px, top: 960px, width: 420px, height: 236px, fill: theme.colors.card,
+  children: [label15, label16, surface17, surface18, label19, glyph20, surface21, surface22, label23, label24, label25],
+  label15 = text {left: 18px, top: 17px, contents: "Remove completed tasks", font-size: 15, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label16 = text {left: 18px, top: 47px, contents: "Removed tasks remain searchable in history.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface17 = frame {left: 18px, top: 87px, width: 384px, height: 38px, fill: theme.colors.edge, corner-radius: 7px},
+  surface18 = frame {left: 19px, top: 88px, width: 382px, height: 36px, fill: theme.colors.control, corner-radius: 6px},
+  label19 = text {left: 31px, top: 97px, contents: "Custom interval", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  glyph20 = asset {left: 372px, top: 98px, width: 15px, height: 15px, contents: svgaltarrowdown, fill: theme.colors.muted},
+  surface21 = frame {left: 18px, top: 142px, width: 88px, height: 36px, fill: theme.colors.edge, corner-radius: 7px},
+  surface22 = frame {left: 19px, top: 143px, width: 86px, height: 34px, fill: theme.colors.workspace, corner-radius: 6px},
+  label23 = text {left: 31px, top: 151px, contents: "14", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  label24 = text {left: 119px, top: 151px, contents: "days after completion", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  label25 = text {left: 18px, top: 198px, contents: "Only completed tasks are removed automatically.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted}
+}
+
+export invalid = frame {
+  left: 0px, top: 1440px, width: 420px, height: 236px, fill: theme.colors.card,
+  children: [label26, label27, surface28, surface29, label30, glyph31, surface32, surface33, label34, label35, label36],
+  label26 = text {left: 18px, top: 17px, contents: "Remove completed tasks", font-size: 15, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label27 = text {left: 18px, top: 47px, contents: "Removed tasks remain searchable in history.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface28 = frame {left: 18px, top: 87px, width: 384px, height: 38px, fill: theme.colors.edge, corner-radius: 7px},
+  surface29 = frame {left: 19px, top: 88px, width: 382px, height: 36px, fill: theme.colors.control, corner-radius: 6px},
+  label30 = text {left: 31px, top: 97px, contents: "Custom interval", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  glyph31 = asset {left: 372px, top: 98px, width: 15px, height: 15px, contents: svgaltarrowdown, fill: theme.colors.muted},
+  surface32 = frame {left: 18px, top: 142px, width: 88px, height: 36px, fill: theme.colors.danger, corner-radius: 7px},
+  surface33 = frame {left: 19px, top: 143px, width: 86px, height: 34px, fill: theme.colors.workspace, corner-radius: 6px},
+  label34 = text {left: 31px, top: 151px, contents: "0", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  label35 = text {left: 119px, top: 151px, contents: "days after completion", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  label36 = text {left: 18px, top: 198px, contents: "Enter at least one day.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.danger}
+}

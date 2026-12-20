@@ -17,12 +17,14 @@
 
 local M = {}
 
-export type Kind = "files" | "terminal" | "plugin" | "browser" | "side_chat" | "subagent" | "taskboard" | "custom"
+export type Kind = "files" | "terminal" | "plugin" | "browser" | "side_chat" | "subagent" | "taskboard" | "chat_tasks" | "chat_summary" | "artifact" | "custom"
+export type Artifact = { id: string, name: string, url: string? }
 export type Tab = {
 	id: string,
 	kind: Kind,
 	-- A file tab's first file (opened as the tab is made).
 	path: string?,
+	artifact: string?,
 	-- A browser tab's address, as it was last navigated (its page lives in
 	-- the host by the tab's id, screens/panel/browser).
 	url: string?,
@@ -191,6 +193,17 @@ function M.open(key: string, kind: Kind, extra: { [string]: any }?, take_keys: b
 		tab.title = "Taskboard"
 		tab.icon = "checklist"
 	end
+	if kind == "chat_tasks" and extra then
+		tab.project, tab.chat = extra.project, extra.chat
+		tab.title, tab.icon = "Tasks", "checklist"
+	end
+	if kind == "chat_summary" and extra then
+		tab.chat = extra.chat
+		tab.title, tab.icon = ui.t("panel.empty.summary"):get(), "document"
+	end
+	if kind == "artifact" and extra then
+		tab.artifact, tab.title, tab.icon = extra.id, extra.name, "document"
+	end
 	if (kind == "side_chat" or kind == "subagent") and extra then
 		tab.chat, tab.title, tab.data = extra.chat, extra.title, extra.data
 	end
@@ -213,6 +226,31 @@ function M.open(key: string, kind: Kind, extra: { [string]: any }?, take_keys: b
 	write(key, s)
 	if take_keys ~= false then M.want_keys(key, id) end
 	return id
+end
+
+function M.open_summary(key: string, chat: string)
+	for _, tab in peek(key).tabs do
+		if tab.kind == "chat_summary" and tab.chat == chat then
+			M.activate(key, tab.id)
+			return
+		end
+	end
+	M.open(key, "chat_summary", { chat = chat }, false)
+end
+
+function M.open_artifact(key: string, artifact: Artifact)
+	local url = artifact.url
+	for _, tab in peek(key).tabs do
+		if tab.artifact == artifact.id or (url and tab.kind == "browser" and tab.url == url) then
+			M.activate(key, tab.id, false)
+			return
+		end
+	end
+	if url and require("@app/screens/panel/browser_api").allowed(url) then
+		M.open(key, "browser", { url = url, title = artifact.name }, false)
+	else
+		M.open(key, "artifact", { id = artifact.id, name = artifact.name }, false)
+	end
 end
 
 function M.activate(key: string, id: string?, take_keys: boolean?)
