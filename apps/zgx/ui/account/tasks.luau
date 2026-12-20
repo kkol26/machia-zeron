@@ -7,6 +7,7 @@ export type ModelSlot = {
 	harness: string,
 	model: string,
 	effort: string?,
+	fast: boolean?,
 	deviceTarget: any?,
 }
 
@@ -47,6 +48,40 @@ export type ResolvedSdlcStage = {
 	loopTarget: string?,
 	maxIterations: number?,
 	commands: { string }?,
+	instructions: string?,
+}
+
+export type TrackCheckStep = { kind: "command" | "model", command: string?, model: ModelSlot?, instructions: string? }
+export type TrackFailure = { target: string?, maxIterations: number }
+export type TrackProcess = {
+	kind: "check" | "review",
+	steps: { TrackCheckStep }?,
+	reviewers: { ModelSlot }?,
+	instructions: string?,
+	council: boolean?,
+	quorum: string?,
+	failure: TrackFailure,
+}
+export type ProposalTrack = {
+	id: number,
+	name: string?,
+	stages: { ResolvedSdlcStage }?,
+	implementer: ModelSlot?,
+	implementers: { ModelSlot }?,
+	implementerCouncil: boolean?,
+	processes: { [string]: TrackProcess }?,
+}
+
+export type WorkflowTrack = {
+	id: string,
+	name: string,
+	sdlcPipeline: { SdlcStage }?,
+}
+
+export type WorkflowPreset = {
+	id: string,
+	name: string,
+	tracks: { WorkflowTrack },
 }
 
 export type ReviewPair = {
@@ -90,6 +125,8 @@ export type ProjectTask = {
 	execution: ExecutionPlan,
 	sdlcStages: { ResolvedSdlcStage }?,
 	sdlcOverrides: { [string]: any }?,
+	sdlcTracks: { ProposalTrack }?,
+	workflowId: string?,
 	verification: { runCiGate: boolean?, commands: { string }?, maxCiRetries: number?, maxReviewIterations: number? }?,
 	autoMerge: boolean?,
 	status: { kind: string, reason: string? },
@@ -293,6 +330,7 @@ local function to_engine_model_slot(slot: any): { [string]: any }?
 		harness = harness,
 		model = bare_model,
 		effort = slot.effort,
+		fast = slot.fast,
 	}
 end
 
@@ -381,6 +419,71 @@ function M.sync_sdlc_pipeline_to_engine(
 	end
 end
 
+function M.sync_workflows_to_engine(
+	scope: "project" | "global",
+	project_id: string?,
+	workflows: { WorkflowPreset }?,
+	active_workflow_id: string?
+)
+	local current = M.settings:peek()
+	if type(current) ~= "table" then current = {} end
+	local global = table.clone(current.global or {})
+	local per_project = table.clone(current.perProject or {})
+	local target = if scope == "project" and project_id and project_id ~= ""
+		then table.clone(per_project[project_id] or global)
+		else global
+
+	if workflows then
+		local encoded_wfs: { any } = {}
+		for _, wf in workflows do
+			local encoded_tracks: { any } = {}
+			for _, tr in (wf.tracks or {}) do
+				local encoded_stages: { any } = {}
+				for _, st in (tr.sdlcPipeline or {}) do
+					table.insert(encoded_stages, to_engine_stage(st))
+				end
+				table.insert(encoded_tracks, {
+					id = tr.id,
+					name = tr.name,
+					sdlcPipeline = encoded_stages,
+				})
+			end
+			table.insert(encoded_wfs, {
+				id = wf.id,
+				name = wf.name,
+				tracks = encoded_tracks,
+			})
+		end
+		target.workflows = encoded_wfs
+	end
+
+	if active_workflow_id and active_workflow_id ~= "" then
+		target.activeWorkflowId = active_workflow_id
+		local list = workflows or M.effective_workflows(scope, project_id, false)
+		for _, wf in list do
+			if wf.id == active_workflow_id and #(wf.tracks or {}) > 0 then
+				local track0 = wf.tracks[1].sdlcPipeline
+				if type(track0) == "table" and #track0 > 0 then
+					local encoded: { any } = {}
+					for _, st in track0 do
+						table.insert(encoded, to_engine_stage(st))
+					end
+					target.sdlcPipeline = encoded
+				end
+				break
+			end
+		end
+	end
+
+	if target ~= global and project_id then per_project[project_id] = target end
+	local next_settings = { global = global, perProject = per_project }
+	M.settings:set({ global = global, perProject = per_project, autoQueueProjects = current.autoQueueProjects })
+	local ok, prom = pcall(M.save_settings, next_settings)
+	if ok and (type(prom) == "table" or type(prom) == "userdata") and prom.after then
+		prom:after(function() end, function() end)
+	end
+end
+
 export type CandidateEntry = {
 	id: string,
 	harness: string,
@@ -388,6 +491,7 @@ export type CandidateEntry = {
 	label: string,
 	status: string?,
 	attempt: any?,
+	track_id: number?,
 }
 
 local project_model_prefs_persist = ui.persist("shell_workspace_project_model_prefs", {} :: { [string]: any })
@@ -776,6 +880,44 @@ function M.watch(project_id: string, activate: boolean?)
 	end
 end
 
+function M.assignment_commands(t: ProjectTask): { string }
+	local checks: { string } = {}
+	local function collect(commands: { string }?)
+		for _, cmd in commands or {} do
+			if not table.find(checks, cmd) then table.insert(checks, cmd) end
+		end
+	end
+	collect(if t.verification then t.verification.commands else nil)
+	for _, stage in t.sdlcStages or {} do collect((stage :: any).commands) end
+	for _, track in t.sdlcTracks or {} do
+		for _, process in (track :: any).processes or {} do
+			for _, step in process.steps or {} do
+				if step.command then collect({ step.command }) end
+			end
+		end
+	end
+	return checks
+end
+
+function M.assignment_preview(t: ProjectTask): string
+	local checks = M.assignment_commands(t)
+	local scope = if #(t.expectedPaths or {}) > 0 then table.concat(t.expectedPaths or {}, ", ") else "No candidate paths specified"
+	local checks_text = if #checks > 0 then "Local commands\n" .. table.concat(checks, "\n") else "No shell checks requested"
+	return `{t.title} · {scope}\n{checks_text}`
+end
+
+function M.decisions(request: { [string]: any }): any
+	return ui.call("tasks.decisions", request)
+end
+
+function M.preview(request: { [string]: any }): any
+	return ui.call("tasks.preview", request)
+end
+
+function M.deliver(request: { [string]: any }): any
+	return ui.call("tasks.deliver", request)
+end
+
 function M.list(project_id: string): any
 	return ui.call("tasks.list", { projectId = project_id })
 end
@@ -788,12 +930,13 @@ function M.create(project_id: string, task: { [string]: any }, origin_chat_id: s
 	})
 end
 
-function M.approve_proposal(project_id: string, proposal_id: string?, task_ids: { string }?, remember: boolean?): any
+function M.approve_proposal(project_id: string, proposal_id: string?, task_ids: { string }?, remember: boolean?, versions: { [string]: number }?): any
 	return ui.call("tasks.approve_proposal", {
 		projectId = project_id,
 		proposalId = proposal_id,
 		taskIds = task_ids,
 		remember = remember,
+		expectedVersions = versions,
 	})
 end
 
@@ -805,10 +948,68 @@ function M.update(project_id: string, task_id: string, patch: { [string]: any })
 	})
 end
 
-function M.cancel(project_id: string, task_id: string): any
+function M.cancel(project_id: string, task_id: string, expected_version: number?): any
 	return ui.call("tasks.cancel", {
 		projectId = project_id,
 		taskId = task_id,
+		expectedVersion = expected_version,
+	})
+end
+
+function M.complete(project_id: string, task_id: string, expected_version: number?, waive_dependent_task_ids: { string }?): any
+	return ui.call("tasks.complete", {
+		projectId = project_id,
+		taskId = task_id,
+		expectedVersion = expected_version,
+		waiveDependentTaskIds = waive_dependent_task_ids or {},
+	})
+end
+
+function M.stop(project_id: string, task_id: string, expected_version: number?): any
+	return ui.call("tasks.stop", {
+		projectId = project_id,
+		taskId = task_id,
+		expectedVersion = expected_version,
+	})
+end
+
+function M.resume(project_id: string, task_id: string, expected_version: number?): any
+	return ui.call("tasks.resume", {
+		projectId = project_id,
+		taskId = task_id,
+		expectedVersion = expected_version,
+	})
+end
+
+function M.remove_from_board(project_id: string, task_id: string, expected_version: number?): any
+	return ui.call("tasks.remove_from_board", {
+		projectId = project_id,
+		taskId = task_id,
+		expectedVersion = expected_version,
+	})
+end
+
+function M.restore_to_board(project_id: string, task_id: string, expected_version: number?): any
+	return ui.call("tasks.restore_to_board", {
+		projectId = project_id,
+		taskId = task_id,
+		expectedVersion = expected_version,
+	})
+end
+
+function M.resolve_dependency(
+	project_id: string,
+	task_id: string,
+	prerequisite_task_id: string,
+	action: { [string]: any },
+	expected_version: number?
+): any
+	return ui.call("tasks.resolve_dependency", {
+		projectId = project_id,
+		taskId = task_id,
+		prerequisiteTaskId = prerequisite_task_id,
+		action = action,
+		expectedVersion = expected_version,
 	})
 end
 
@@ -821,12 +1022,299 @@ function M.resolve_conflict(project_id: string, conflict_id: string, chosen_opti
 	})
 end
 
-function M.select_attempt(project_id: string, task_id: string, attempt_id: string): any
+function M.select_attempt(
+	project_id: string,
+	task_id: string,
+	attempt_id: string,
+	expected_version: number?,
+	candidate_revision: string?
+): any
 	return ui.call("tasks.select_attempt", {
 		projectId = project_id,
 		taskId = task_id,
 		attemptId = attempt_id,
+		expectedVersion = expected_version,
+		candidateRevision = candidate_revision,
 	})
+end
+
+export type DependencyEvaluationUI = {
+	prerequisiteTaskId: string,
+	kind: string,
+	source: string,
+	state: string,
+	title: string,
+	detail: string,
+	requiredTargetRef: string,
+	tone: string,
+	canResolve: boolean,
+}
+
+export type IntegrationSummaryUI = {
+	badge: string,
+	badgeTone: string,
+	line: string,
+	lineColor: string,
+	icon: string,
+	targetRef: string,
+	revision: string?,
+}
+
+function M.short_rev(rev: string?): string?
+	if type(rev) ~= "string" or rev == "" then
+		return nil
+	end
+	return if #rev > 7 then string.sub(rev, 1, 7) else rev
+end
+
+function M.integration_summary(t: ProjectTask, all_tasks: { ProjectTask }?): IntegrationSummaryUI?
+	local sk = M.status_kind(t)
+	local target = if type((t :: any).targetRef) == "string" and (t :: any).targetRef ~= "" then (t :: any).targetRef else "main"
+	local rev = M.short_rev((t :: any).selectedCandidateRevision)
+	local ist = (t :: any).integrationStatus
+	local ist_kind = if type(ist) == "table" then ist.kind else nil
+	local pending = false
+	for _, eff in ((t :: any).pendingEffects or {}) do
+		if type(eff) == "table" and eff.kind == "integrationPending" then
+			pending = true
+			break
+		end
+	end
+
+	local waiting_titles: { string } = {}
+	if all_tasks then
+		for _, other in all_tasks do
+			if other.id ~= t.id and M.status_kind(other) ~= "completed" and M.status_kind(other) ~= "cancelled" then
+				for _, dep in (other.declaredDeps or {}) do
+					if dep == t.id then
+						table.insert(waiting_titles, other.title)
+						break
+					end
+				end
+			end
+		end
+	end
+	local waiting_suffix = if #waiting_titles == 1
+		then ` · {waiting_titles[1]} is still waiting`
+		elseif #waiting_titles > 1 then ` · {#waiting_titles} tasks still waiting`
+		else ""
+
+	if ist_kind == "integrated" then
+		local vref = if type(ist.targetRef) == "string" and ist.targetRef ~= "" then ist.targetRef else target
+		return {
+			badge = "Integrated",
+			badgeTone = "success",
+			line = `Verified on {vref}{if #waiting_titles > 0 then " · Ready to start" else ""}`,
+			lineColor = "$zeron.status.done",
+			icon = "check-circle",
+			targetRef = vref,
+			revision = M.short_rev(ist.revision) or rev,
+		}
+	end
+	if sk == "completed" then
+		if rev ~= nil or pending then
+			return {
+				badge = "Completed",
+				badgeTone = "neutral",
+				line = `{target} unchanged{waiting_suffix}`,
+				lineColor = "$zeron.status.approval",
+				icon = "clock-circle",
+				targetRef = target,
+				revision = rev,
+			}
+		end
+		return {
+			badge = "Completed",
+			badgeTone = "neutral",
+			line = "Earlier record · No revision evidence",
+			lineColor = "$text.tertiary",
+			icon = "info-circle",
+			targetRef = target,
+			revision = nil,
+		}
+	end
+	if ist_kind == "pending" or ist_kind == "requested" or pending then
+		return {
+			badge = "Selected",
+			badgeTone = "info",
+			line = `Waiting for integration on {target}`,
+			lineColor = "$zeron.status.approval",
+			icon = "clock-circle",
+			targetRef = target,
+			revision = rev,
+		}
+	end
+	return nil
+end
+
+function M.effective_edges(t: ProjectTask): { any }
+	local default_ref = if type((t :: any).targetRef) == "string" and (t :: any).targetRef ~= "" then (t :: any).targetRef else "main"
+	local edges: { any } = {}
+	local seen: { [string]: boolean } = {}
+	for _, e in ((t :: any).dependencyEdges or {}) do
+		if type(e) == "table" and type(e.prerequisiteTaskId) == "string" and not seen[e.prerequisiteTaskId] then
+			seen[e.prerequisiteTaskId] = true
+			table.insert(edges, e)
+		end
+	end
+	for _, dep_id in (t.declaredDeps or {}) do
+		if not seen[dep_id] then
+			seen[dep_id] = true
+			table.insert(edges, {
+				prerequisiteTaskId = dep_id,
+				kind = "targetRevision",
+				source = "declared",
+				requiredTargetRef = default_ref,
+			})
+		end
+	end
+	for _, dep_id in (t.managerDeps or {}) do
+		if not seen[dep_id] then
+			seen[dep_id] = true
+			table.insert(edges, {
+				prerequisiteTaskId = dep_id,
+				kind = "schedulingHold",
+				source = "manager",
+			})
+		end
+	end
+	return edges
+end
+
+function M.evaluate_dependencies(t: ProjectTask, all_tasks: { ProjectTask }): { DependencyEvaluationUI }
+	local by_id: { [string]: ProjectTask } = {}
+	for _, item in all_tasks do
+		by_id[item.id] = item
+	end
+	local default_ref = if type((t :: any).targetRef) == "string" and (t :: any).targetRef ~= "" then (t :: any).targetRef else "main"
+	local out: { DependencyEvaluationUI } = {}
+	for _, edge in M.effective_edges(t) do
+		local prereq_id = edge.prerequisiteTaskId
+		local prereq = by_id[prereq_id]
+		local p_name = if prereq then prereq.title else prereq_id
+		local kind = edge.kind or "targetRevision"
+		local target_ref = if type(edge.requiredTargetRef) == "string" and edge.requiredTargetRef ~= ""
+			then edge.requiredTargetRef else default_ref
+		if edge.waiver ~= nil then
+			table.insert(out, {
+				prerequisiteTaskId = prereq_id,
+				kind = kind,
+				source = edge.source or "declared",
+				state = "waived",
+				title = "Allowed to proceed",
+				detail = `The exception applies only to {t.title}. {target_ref} is unchanged.`,
+				requiredTargetRef = target_ref,
+				tone = "$accent",
+				canResolve = false,
+			})
+		elseif kind == "schedulingHold" then
+			local done = prereq and (M.status_kind(prereq) == "completed" or M.status_kind(prereq) == "cancelled")
+			table.insert(out, {
+				prerequisiteTaskId = prereq_id,
+				kind = kind,
+				source = edge.source or "manager",
+				state = if done then "satisfied" else "waitingForHold",
+				title = if done then "Hold released" else "Waiting for the checkout",
+				detail = if done then `{p_name} finished using this checkout.` else `{p_name} is using this checkout. This task will wait for release.`,
+				requiredTargetRef = target_ref,
+				tone = if done then "$zeron.status.done" else "$zeron.status.approval",
+				canResolve = not done,
+			})
+		elseif kind == "deliveredOutcome" then
+			local psk = if prereq then M.status_kind(prereq) else "missing"
+			local delivered = prereq and psk == "completed" and (prereq :: any).deliveredOutcome ~= nil
+			local cancelled = not prereq or psk == "cancelled"
+			table.insert(out, {
+				prerequisiteTaskId = prereq_id,
+				kind = kind,
+				source = edge.source or "declared",
+				state = if delivered then "satisfied" elseif cancelled then "unresolvedCancelled" else "waitingForOutcome",
+				title = if delivered then "Outcome delivered" elseif cancelled then `{p_name} was cancelled` else "Waiting for outcome delivery",
+				detail = if delivered then `{p_name} delivered its requested outcome.` else `{p_name} must deliver its outcome before this task starts.`,
+				requiredTargetRef = target_ref,
+				tone = if delivered then "$zeron.status.done" else "$zeron.status.approval",
+				canResolve = not delivered,
+			})
+		else
+			local req_rev = M.short_rev(edge.requiredRevision or (prereq and (prereq :: any).selectedCandidateRevision))
+			local receipts = if prereq then ((prereq :: any).integrationReceipts or {}) else {}
+			local matched: any = nil
+			local wrong: any = nil
+			for _, r in receipts do
+				if type(r) == "table" and r.verified then
+					local r_rev = M.short_rev(r.candidateRevision)
+					local rev_ok = req_rev == nil or r_rev == req_rev
+					if rev_ok and r.targetRef == target_ref then
+						matched = r
+					elseif rev_ok and r.targetRef ~= target_ref then
+						wrong = r
+					end
+				end
+			end
+			if matched then
+				table.insert(out, {
+					prerequisiteTaskId = prereq_id,
+					kind = kind,
+					source = edge.source or "declared",
+					state = "satisfied",
+					title = "Requirement met",
+					detail = `{target_ref} contains {M.short_rev(matched.candidateRevision) or "result"}. Ready to start.`,
+					requiredTargetRef = target_ref,
+					tone = "$zeron.status.done",
+					canResolve = false,
+				})
+			elseif wrong then
+				table.insert(out, {
+					prerequisiteTaskId = prereq_id,
+					kind = kind,
+					source = edge.source or "declared",
+					state = "wrongTarget",
+					title = `Waiting for {p_name} on {target_ref}`,
+					detail = `{M.short_rev(wrong.candidateRevision) or "Result"} is on {wrong.targetRef} only.`,
+					requiredTargetRef = target_ref,
+					tone = "$zeron.status.approval",
+					canResolve = true,
+				})
+			elseif not prereq or M.status_kind(prereq) == "cancelled" then
+				table.insert(out, {
+					prerequisiteTaskId = prereq_id,
+					kind = kind,
+					source = edge.source or "declared",
+					state = "unresolvedCancelled",
+					title = `{p_name} was cancelled`,
+					detail = `Still needs the revision on {target_ref}.`,
+					requiredTargetRef = target_ref,
+					tone = "$zeron.status.approval",
+					canResolve = true,
+				})
+			elseif M.status_kind(prereq) == "completed" and (prereq :: any).selectedCandidateRevision == nil and #receipts == 0 then
+				table.insert(out, {
+					prerequisiteTaskId = prereq_id,
+					kind = kind,
+					source = edge.source or "declared",
+					state = "legacyUnclear",
+					title = "Requirement unclear",
+					detail = "The earlier record has no target revision.",
+					requiredTargetRef = target_ref,
+					tone = "$zeron.status.approval",
+					canResolve = true,
+				})
+			else
+				table.insert(out, {
+					prerequisiteTaskId = prereq_id,
+					kind = kind,
+					source = edge.source or "declared",
+					state = "waitingForRevision",
+					title = `Waiting for {p_name} on {target_ref}`,
+					detail = if req_rev then `Needs {req_rev} on {target_ref}` else `Waiting for verified revision on {target_ref}`,
+					requiredTargetRef = target_ref,
+					tone = "$zeron.status.approval",
+					canResolve = false,
+				})
+			end
+		end
+	end
+	return out
 end
 
 function M.automatic_queue(project_id: string): boolean
@@ -840,6 +1328,14 @@ end
 
 function M.load_settings(): any
 	return ui.call("tasks.get_settings", {})
+end
+
+function M.project_token_usage(project_id: string): any
+	return ui.call("tasks.project_token_usage", { projectId = project_id })
+end
+
+function M.set_execution_default(project_id: string?, field: string, value: string?): any
+	return ui.call("tasks.set_execution_default", { projectId = project_id, field = field, value = value })
 end
 
 function M.save_settings(settings: { [string]: any }): any
@@ -859,6 +1355,19 @@ function M.status_kind(t: ProjectTask): string
 		return t.status.kind
 	end
 	return "proposed"
+end
+
+function M.for_chat(project_id: string, chat_id: string, include_proposed: boolean?): { ProjectTask }
+	local pool = M.project_pools:get()[project_id]
+	local result: { ProjectTask } = {}
+	for _, task in (pool and pool.tasks) or {} do
+		if task.originChatId == chat_id and (task :: any).removedFromBoardAt == nil
+			and (include_proposed or M.status_kind(task) ~= "proposed")
+		then
+			table.insert(result, task)
+		end
+	end
+	return result
 end
 
 function M.domain_label(domain: any): string
@@ -920,6 +1429,43 @@ function M.candidates_of(t: ProjectTask): { CandidateEntry }
 		end
 		return out
 	end
+
+	local function planned(track: ProposalTrack?, stages: { ResolvedSdlcStage })
+		local work: ResolvedSdlcStage? = nil
+		for _, stage in stages do
+			if stage.kind == "work" then
+				work = work or stage
+				if stage.id == "implementation" then work = stage; break end
+			end
+		end
+		local models = if track and track.implementers and #track.implementers > 0
+			then track.implementers
+			elseif work and work.models and #work.models > 0 then work.models
+			elseif track and track.implementer then { track.implementer }
+			else {}
+		local council = if track and track.implementers and #track.implementers > 0
+			then track.implementerCouncil else work and work.council
+		if track and track.implementer and #(track.implementers or {}) == 0 and #models <= 1 then
+			models = { track.implementer }
+		end
+		for index, model in models do
+			if council and index > 1 then break end
+			local label = if model.model ~= "" then model.model else model.harness
+			table.insert(out, {
+				id = `planned-{if track then track.id else 1}-{index}`,
+				harness = model.harness, model = model.model, label = label,
+				status = "Pending", track_id = if track then track.id else nil,
+			})
+		end
+	end
+	if #(t.sdlcTracks or {}) > 0 then
+		for _, track in t.sdlcTracks or {} do
+			planned(track, if track.stages and #track.stages > 0 then track.stages else t.sdlcStages or {})
+		end
+	elseif #(t.sdlcStages or {}) > 0 then
+		planned(nil, t.sdlcStages or {})
+	end
+	if #out > 0 then return out end
 
 	local exec = t.execution
 	if type(exec) == "table" then
@@ -1004,6 +1550,198 @@ function M.topology_summary(exec: ExecutionPlan): string
 		return `{k} implementation-review pairs`
 	end
 	return if exec.reviewer then "1 impl · 1 reviewer" else "1 implementer"
+end
+
+local function clone_stage_deep(st: SdlcStage): SdlcStage
+	local copy = table.clone(st)
+	if type(st.models) == "table" then
+		copy.models = table.clone(st.models)
+	end
+	if type(st.commands) == "table" then
+		copy.commands = table.clone(st.commands)
+	end
+	if type(st.onlySlants) == "table" then
+		copy.onlySlants = table.clone(st.onlySlants)
+	end
+	if type(st.slantOverrides) == "table" then
+		local ovs: { [string]: SlantStageOverride } = {}
+		for k, v in st.slantOverrides do
+			ovs[k] = table.clone(v)
+		end
+		copy.slantOverrides = ovs
+	end
+	return copy
+end
+
+local function clone_pipeline_deep(list: { SdlcStage }): { SdlcStage }
+	local out: { SdlcStage } = {}
+	for _, st in list do
+		table.insert(out, clone_stage_deep(st))
+	end
+	return out
+end
+
+function M.default_workflows(base_pipeline: { SdlcStage }): { WorkflowPreset }
+	local verified_stages = clone_pipeline_deep(base_pipeline)
+	local lean_stages: { SdlcStage } = {}
+	for _, st in base_pipeline do
+		if st.kind == "work" or st.kind == "check" then
+			local lean_st = clone_stage_deep(st)
+			if lean_st.kind == "check" then
+				lean_st.maxIterations = 1
+			end
+			table.insert(lean_stages, lean_st)
+		end
+	end
+	if #lean_stages == 0 and #verified_stages > 0 then
+		table.insert(lean_stages, clone_stage_deep(verified_stages[1]))
+	end
+
+	return {
+		{
+			id = "wf-verified",
+			name = "Default Verified",
+			tracks = {
+				{ id = "track-a", name = "Track A · Verified", sdlcPipeline = verified_stages },
+			},
+		},
+		{
+			id = "wf-compare",
+			name = "Full vs Lean Compare",
+			tracks = {
+				{ id = "track-a", name = "Track A · Full verified", sdlcPipeline = clone_pipeline_deep(verified_stages) },
+				{ id = "track-b", name = "Track B · Lean fast", sdlcPipeline = clone_pipeline_deep(lean_stages) },
+			},
+		},
+		{
+			id = "wf-lean",
+			name = "Lean Fast",
+			tracks = {
+				{ id = "track-a", name = "Track A · Lean fast", sdlcPipeline = clone_pipeline_deep(lean_stages) },
+			},
+		},
+	}
+end
+
+local function fallback_base_pipeline(): { SdlcStage }
+	return {
+		{
+			id = "implementation",
+			name = "Implementation",
+			kind = "work",
+			models = {},
+			instructions = M.PRESETS.implementation,
+		},
+		{
+			id = "ci-gate",
+			name = "Automated checks",
+			kind = "check",
+			models = {},
+			commands = {},
+			instructions = "",
+			maxIterations = 2,
+			loopTarget = "implementation",
+		},
+		{
+			id = "code-review",
+			name = "Code review",
+			kind = "review",
+			models = {},
+			instructions = M.PRESETS.review,
+			maxIterations = 2,
+			loopTarget = "implementation",
+		},
+	}
+end
+
+function M.effective_workflows(scope: "global" | "project", project_id: string?, reactive: boolean?, base_pipeline: { SdlcStage }?): { WorkflowPreset }
+	local s = if reactive == false then M.settings:peek() else M.settings:get()
+	local global = if type(s) == "table" and type(s.global) == "table" then s.global else {}
+	local proj = if scope == "project" and project_id and type(s) == "table" and type(s.perProject) == "table"
+		then s.perProject[project_id]
+		else nil
+
+	if proj and type(proj.workflows) == "table" and #proj.workflows > 0 then
+		return proj.workflows
+	end
+	if type(global.workflows) == "table" and #global.workflows > 0 then
+		return global.workflows
+	end
+	local seed = if base_pipeline and #base_pipeline > 0
+		then base_pipeline
+		elseif proj and type(proj.sdlcPipeline) == "table" and #proj.sdlcPipeline > 0 then proj.sdlcPipeline
+		elseif type(global.sdlcPipeline) == "table" and #global.sdlcPipeline > 0 then global.sdlcPipeline
+		else fallback_base_pipeline()
+	return M.default_workflows(seed)
+end
+
+function M.active_workflow_id(scope: "global" | "project", project_id: string?, reactive: boolean?, base_pipeline: { SdlcStage }?): string
+	local s = if reactive == false then M.settings:peek() else M.settings:get()
+	local global = if type(s) == "table" and type(s.global) == "table" then s.global else {}
+	local proj = if scope == "project" and project_id and type(s) == "table" and type(s.perProject) == "table"
+		then s.perProject[project_id]
+		else nil
+
+	local workflows = M.effective_workflows(scope, project_id, reactive, base_pipeline)
+	local candidate: string? = nil
+	if proj and type(proj.activeWorkflowId) == "string" and proj.activeWorkflowId ~= "" then
+		candidate = proj.activeWorkflowId
+	elseif type(global.activeWorkflowId) == "string" and global.activeWorkflowId ~= "" then
+		candidate = global.activeWorkflowId
+	end
+	if candidate then
+		for _, wf in workflows do
+			if wf.id == candidate then
+				return wf.id
+			end
+		end
+	end
+	return if #workflows > 0 then workflows[1].id else "wf-verified"
+end
+
+function M.workflow_id_for_slant(scope: "global" | "project", project_id: string?, slant_id: string?): string?
+	local key = string.lower(slant_id or "")
+	if string.sub(key, 1, 7) == "custom:" then
+		key = string.sub(key, 8)
+	end
+	if key == "" or key == "general" or key == "default" then
+		return M.active_workflow_id(scope, project_id, false)
+	end
+
+	local function find_in_entry(entry: any): string?
+		if type(entry) ~= "table" or type(entry.slants) ~= "table" then
+			return nil
+		end
+		for _, sl in entry.slants do
+			if type(sl) == "table" then
+				local id_l = if type(sl.id) == "string" then string.lower(sl.id) else ""
+				local name_l = if type(sl.name) == "string" then string.lower(sl.name) else ""
+				if id_l == key or name_l == key then
+					if type(sl.workflowId) == "string" and sl.workflowId ~= "" then
+						return sl.workflowId
+					end
+					return nil
+				end
+			end
+		end
+		return nil
+	end
+
+	local wf_id: string? = nil
+	if scope == "project" and project_id and project_id ~= "" then
+		wf_id = find_in_entry(project_model_prefs_persist:peek()[project_id])
+	end
+	if not wf_id then
+		wf_id = find_in_entry(global_model_prefs_persist:peek())
+	end
+	if wf_id then
+		for _, wf in M.effective_workflows(scope, project_id, false) do
+			if wf.id == wf_id then
+				return wf_id
+			end
+		end
+	end
+	return nil
 end
 
 return M

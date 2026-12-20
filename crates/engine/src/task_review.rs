@@ -498,6 +498,7 @@ mod tests {
             harness,
             model: model.into(),
             effort: None,
+            fast: None,
             device_target: None,
         }
     }

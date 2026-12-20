@@ -204,7 +204,7 @@ pub fn install(host: &ScriptHost) {
         let t = t.clone();
         async move {
             let res = engine::get()
-                .call("ApproveSubtaskProposal", value_json(&arg))
+                .call("ApproveSubtaskProposal", normalize_task_action(value_json(&arg)))
                 .await
                 .map_err(|e| e.to_string())?;
             if let Some(settings) = res.get("settings").filter(|settings| settings.is_object()) {
@@ -230,7 +230,7 @@ pub fn install(host: &ScriptHost) {
     });
 
     host.async_action("tasks.update", |arg| async move {
-        let params = value_json(&arg);
+        let params = normalize_task_action(value_json(&arg));
         let res = engine::get()
             .call("UpdateProjectTask", params)
             .await
@@ -247,6 +247,68 @@ pub fn install(host: &ScriptHost) {
         Ok(json_value(&res))
     });
 
+    host.async_action("tasks.complete", |arg| async move {
+        let params = value_json(&arg);
+        let res = engine::get()
+            .call("CompleteProjectTask", params)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(json_value(&res))
+    });
+
+    host.async_action("tasks.stop", |arg| async move {
+        let params = value_json(&arg);
+        let res = engine::get()
+            .call("StopProjectTask", params)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(json_value(&res))
+    });
+
+    host.async_action("tasks.resume", |arg| async move {
+        let params = value_json(&arg);
+        let res = engine::get()
+            .call("ResumeProjectTask", params)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(json_value(&res))
+    });
+
+    host.async_action("tasks.revise_stage", |arg| async move {
+        let result = engine::get()
+            .call("ReviseTaskStage", value_json(&arg))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(json_value(&result))
+    });
+
+    host.async_action("tasks.remove_from_board", |arg| async move {
+        let params = value_json(&arg);
+        let res = engine::get()
+            .call("RemoveTaskFromBoard", params)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(json_value(&res))
+    });
+
+    host.async_action("tasks.restore_to_board", |arg| async move {
+        let params = value_json(&arg);
+        let res = engine::get()
+            .call("RestoreTaskToBoard", params)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(json_value(&res))
+    });
+
+    host.async_action("tasks.resolve_dependency", |arg| async move {
+        let params = value_json(&arg);
+        let res = engine::get()
+            .call("ResolveTaskDependency", params)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(json_value(&res))
+    });
+
     host.async_action("tasks.resolve_conflict", |arg| async move {
         let params = value_json(&arg);
         let res = engine::get()
@@ -256,6 +318,24 @@ pub fn install(host: &ScriptHost) {
         Ok(json_value(&res))
     });
 
+    host.async_action("tasks.preview", |arg| async move {
+        let response = engine::get().call("TaskPreview", value_json(&arg))
+            .await.map_err(|e| e.to_string())?;
+        Ok(json_value(&response))
+    });
+
+    host.async_action("tasks.decisions", |arg| async move {
+        let response = engine::get().call("TaskDecisions", value_json(&arg))
+            .await.map_err(|e| e.to_string())?;
+        Ok(json_value(&response))
+    });
+
+    host.async_action("tasks.deliver", |arg| async move {
+        let response = engine::get().call("DeliverTaskAttempt", normalize_task_action(value_json(&arg)))
+            .await.map_err(|e| e.to_string())?;
+        Ok(json_value(&response))
+    });
+
     host.async_action("tasks.select_attempt", |arg| async move {
         let params = value_json(&arg);
         let res = engine::get()
@@ -263,6 +343,14 @@ pub fn install(host: &ScriptHost) {
             .await
             .map_err(|e| e.to_string())?;
         Ok(json_value(&res))
+    });
+
+    host.async_action("tasks.project_token_usage", |arg| async move {
+        let usage = engine::get()
+            .call("GetProjectTokenUsage", value_json(&arg))
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(json_value(&usage))
     });
 
     let t = tasks.clone();
@@ -310,6 +398,19 @@ pub fn install(host: &ScriptHost) {
     });
 
     let t = tasks.clone();
+    host.async_action("tasks.set_execution_default", move |arg| {
+        let t = t.clone();
+        let params = value_json(&arg);
+        async move {
+            let res = engine::get().call("SetTaskExecutionDefault", params)
+                .await.map_err(|e| e.to_string())?;
+            *t.settings.borrow_mut() = res.clone();
+            t.publish_settings();
+            Ok(json_value(&res))
+        }
+    });
+
+    let t = tasks.clone();
     host.async_action("tasks.get_rules", move |arg| {
         let t = t.clone();
         let project_id = arg
@@ -330,7 +431,20 @@ pub fn install(host: &ScriptHost) {
     let t = tasks;
     host.async_action("tasks.set_rules", move |arg| {
         let t = t.clone();
-        let params = value_json(&arg);
+        let mut params = value_json(&arg);
+        if let Some(rules) = params.get_mut("rules").and_then(Json::as_object_mut) {
+            for field in ["ciCommands", "protectedPaths"] {
+                if let Some(value) = rules.get_mut(field) {
+                    ensure_array(value);
+                }
+            }
+            if let Some(value) = rules.get_mut("domainCiCommands") {
+                ensure_object(value);
+                if let Some(commands) = value.as_object_mut() {
+                    commands.values_mut().for_each(ensure_array);
+                }
+            }
+        }
         async move {
             let project_id = params["projectId"].as_str().unwrap_or_default().to_owned();
             let res = engine::get()
@@ -356,6 +470,29 @@ fn ensure_array(val: &mut Json) {
     if val.as_object().is_some_and(serde_json::Map::is_empty) {
         *val = Json::Array(Vec::new());
     }
+}
+
+// Luau empty tables have no array/map distinction. In particular, absent
+// preparePaths means verify, while an empty array prepares the entire delta.
+fn normalize_task_action(mut params: Json) -> Json {
+    for path in [
+        "/taskIds",
+        "/commands",
+        "/preparePaths",
+        "/patch/expectedPaths",
+        "/patch/declaredDeps",
+        "/patch/acceptanceCriteria",
+        "/patch/architecturalAssumptions",
+        "/patch/verification/commands",
+    ] {
+        if let Some(value) = params.pointer_mut(path) {
+            ensure_array(value);
+        }
+    }
+    if let Some(versions) = params.get_mut("expectedVersions") {
+        ensure_object(versions);
+    }
+    params
 }
 
 fn normalize_role_settings(role: &mut Json) {
@@ -430,6 +567,8 @@ fn normalize_role_settings(role: &mut Json) {
 fn normalize_task_settings(mut body: Json) -> Json {
     ensure_object(&mut body);
     if let Some(map) = body.as_object_mut() {
+        // Workspace, delivery and access use their own scoped write.
+        map.remove("execution");
         if let Some(global) = map.get_mut("global") {
             normalize_role_settings(global);
         }
@@ -453,6 +592,19 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use zgx_script::testing::TestApp;
+
+    #[test]
+    fn task_action_preserves_absent_fields_and_empty_lists() {
+        let update = normalize_task_action(json!({
+            "patch": {"expectedPaths": {}, "declaredDeps": ["build"], "verification": {"commands": {}}}
+        }));
+        assert_eq!(update["patch"]["expectedPaths"], json!([]));
+        assert_eq!(update["patch"]["declaredDeps"], json!(["build"]));
+        assert_eq!(update["patch"]["verification"]["commands"], json!([]));
+        assert!(update.get("preparePaths").is_none());
+        let prepare = normalize_task_action(json!({"preparePaths": {}, "commands": {}}));
+        assert_eq!(prepare, json!({"preparePaths": [], "commands": []}));
+    }
 
     #[test]
     fn inline_proposal_invokes_the_host_watch_and_renders_its_snapshot() {

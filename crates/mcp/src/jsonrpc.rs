@@ -84,7 +84,7 @@ pub(crate) fn instructions(
     let parallel = match delegation {
         crate::Delegation::Off => PARALLEL,
         crate::Delegation::Parent => DELEGATES,
-        crate::Delegation::Child => DELEGATE,
+        crate::Delegation::Child => DELEGATES,
     };
     if !waits && !side_chats_only && delegation == crate::Delegation::Off {
         return INSTRUCTIONS.into();
@@ -92,7 +92,8 @@ pub(crate) fn instructions(
     let waits = if waits { WAITS_ON_BACKGROUND } else { "" };
     let side_chats = if side_chats_only { SIDE_CHATS_ONLY } else { "" };
     let base = INSTRUCTIONS.replace(PARALLEL, parallel);
-    format!("{base}{waits}{side_chats}").into()
+    let child = if delegation == crate::Delegation::Child { format!("\n\n{DELEGATE}") } else { String::new() };
+    format!("{base}{child}{waits}{side_chats}").into()
 }
 
 /// How often a call still running reports progress. Clients abort a call

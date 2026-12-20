@@ -70,6 +70,7 @@ export type RowProps = {
 	label: string | Message | () -> string,
 	trail: Node?,
 	on_click: (() -> ())?,
+	expanded: (() -> boolean)?,
 	id: string?,
 	-- Read out for it (else its label).
 	name: (string | Message | () -> string)?,
@@ -121,6 +122,7 @@ function M.Row(props: RowProps): Node
 	}
 	if props.on_click then
 		box.role = "button"
+		box.expanded = props.expanded
 		box.label = props.name or props.label
 		box.focusable = true
 		box.cursor = "pointer"

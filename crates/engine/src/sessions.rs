@@ -267,6 +267,57 @@ struct Revival {
     continuation: Option<String>,
 }
 
+// Reserve a checkout before publishing Working. A reservation is live while
+// dispatch is pending or the owning turn is active, including approval waits.
+#[derive(Default)]
+struct CheckoutWriters(Mutex<HashMap<std::path::PathBuf, (String, usize)>>);
+
+pub(crate) struct WriterReservation<'a>(&'a CheckoutWriters, std::path::PathBuf);
+impl Drop for WriterReservation<'_> {
+    fn drop(&mut self) {
+        if let Some((_, pending)) = lock(&self.0.0).get_mut(&self.1) {
+            *pending = pending.saturating_sub(1);
+        }
+    }
+}
+
+impl CheckoutWriters {
+    fn reserve(
+        &self,
+        chat: &str,
+        cwd: &str,
+        sandbox: zeron_proto::SandboxLevel,
+        active: impl Fn(&str) -> bool,
+    ) -> Result<Option<WriterReservation<'_>>, EngineError> {
+        if sandbox == zeron_proto::SandboxLevel::ReadOnly {
+            return Ok(None);
+        }
+        let Ok(dir) = std::fs::canonicalize(cwd) else {
+            return Ok(None);
+        };
+        let Some(root) = dir.ancestors().find(|p| p.join(".git").exists()) else {
+            return Ok(None);
+        };
+        #[cfg(windows)]
+        let key = std::path::PathBuf::from(root.to_string_lossy().to_lowercase());
+        #[cfg(not(windows))]
+        let key = root.to_path_buf();
+        let mut owners = lock(&self.0);
+        owners.retain(|_, (owner, pending)| *pending > 0 || active(owner));
+        let (owner, pending) = owners
+            .entry(key.clone())
+            .or_insert_with(|| (chat.to_owned(), 0));
+        if owner.as_str() != chat {
+            return Err(EngineError::Other(format!(
+                "Checkout {} has an active writer in chat {owner}. Retry when it finishes or use an isolated workspace.",
+                root.display()
+            )));
+        }
+        *pending += 1;
+        Ok(Some(WriterReservation(self, key)))
+    }
+}
+
 struct Inner {
     voice: crate::voice::VoiceManager,
     device_id: String,
@@ -324,6 +375,7 @@ struct Inner {
     runs: Mutex<HashMap<String, RunHandle>>,
     /// chat_id → broadcast hub (retained across runs so subscribers survive turns).
     hubs: Mutex<HashMap<String, broadcast::Sender<JournaledEvent>>>,
+    writers: CheckoutWriters,
     statuses: Mutex<HashMap<String, Session>>,
     sessions_tx: watch::Sender<Vec<Session>>,
     /// View-only projection. Native control and completion receipts continue
@@ -526,6 +578,14 @@ pub struct SessionsEngine {
 }
 
 impl SessionsEngine {
+    pub(crate) fn reserve_task_checkout(
+        &self, chat: &str, cwd: &str,
+    ) -> Result<Option<WriterReservation<'_>>, EngineError> {
+        self.inner.writers.reserve(chat, cwd, zeron_proto::SandboxLevel::WorkspaceWrite, |owner| {
+            lock(&self.inner.statuses).get(owner).is_some_and(is_active)
+        })
+    }
+
     pub(crate) fn first_available_harness(&self) -> Option<HarnessId> {
         self.inner.registry.first_available()
     }
@@ -562,6 +622,7 @@ impl SessionsEngine {
                 doc_host: Mutex::new(None),
                 runs: Mutex::new(HashMap::new()),
                 hubs: Mutex::new(HashMap::new()),
+                writers: CheckoutWriters::default(),
                 statuses: Mutex::new(HashMap::new()),
                 sessions_tx,
                 activity_tx: OnceLock::new(),
@@ -1020,6 +1081,27 @@ impl SessionsEngine {
             .is_some_and(|h| h.turn.stop_background_process(task_id))
     }
 
+    pub async fn context_report(&self, chat_id: &str) -> Option<serde_json::Value> {
+        let live = lock(&self.inner.runs)
+            .get(chat_id)
+            .map(|run| (run.run_id.clone(), run.turn.clone()));
+        if let Some((run_id, turn)) = live
+            && let Some(report) = turn.context_report().await
+        {
+            let still_live = lock(&self.inner.runs).get(chat_id).is_some_and(|run| run.run_id == run_id);
+            if still_live
+                && let Ok(handle) = self.doc_handle(chat_id)
+                && let Err(error) = handle.writer().save_context_report(&report)
+            {
+                tracing::warn!(%chat_id, %error, "context report write failed");
+            }
+            return Some(report);
+        }
+        let mut report = self.doc_handle(chat_id).ok()?.doc().context_report()?;
+        report["saved"] = serde_json::Value::Bool(true);
+        Some(report)
+    }
+
     /// The tail of one background process's output; `None` when no live
     /// runtime lists it.
     pub async fn background_task_output(
@@ -1225,6 +1307,33 @@ impl SessionsEngine {
         lock(&self.inner.last_requests).get(chat_id).cloned()
     }
 
+    // A task attempt owns one worker chat. Fold the journal from scratch so
+    // saving a checkpoint twice never counts a turn twice.
+    pub(crate) fn worker_usage(&self, chat: &str) -> Option<zeron_proto::AttemptUsage> {
+        if !chat.starts_with("task-run-") { return None; }
+        self.chat_token_usage(chat).ok().flatten()
+    }
+
+    pub(crate) fn chat_token_usage(
+        &self,
+        chat: &str,
+    ) -> Result<Option<zeron_proto::AttemptUsage>, crate::run_journal::JournalError> {
+        let mut total: Option<zeron_proto::AttemptUsage> = None;
+        for event in self.inner.journal.events_rev(chat)? {
+            let (_, event) = event?;
+            if let AgentEvent::Usage { input_tokens, output_tokens, cached_input_tokens } = event {
+                let usage = total.get_or_insert_with(|| zeron_proto::AttemptUsage {
+                    cached_input_tokens: Some(0), ..Default::default()
+                });
+                usage.input_tokens = usage.input_tokens.saturating_add(input_tokens);
+                usage.output_tokens = usage.output_tokens.saturating_add(output_tokens);
+                usage.cached_input_tokens = usage.cached_input_tokens.zip(cached_input_tokens)
+                    .map(|(sum, hits)| sum.saturating_add(hits.min(input_tokens)));
+            }
+        }
+        Ok(total)
+    }
+
     /// Subscribe to a chat's live event stream: returns the journal replay after
     /// `after_seq` plus a live receiver. Subscribe-then-replay ordering means overlap
     /// (dedupe by seq) rather than gaps.
@@ -1324,9 +1433,14 @@ impl SessionsEngine {
         &self,
         chat_id: &str,
         harness_id: HarnessId,
-        request: RunRequest,
+        mut request: RunRequest,
         message_id: Option<String>,
     ) -> Result<String, EngineError> {
+        if chat_id.starts_with("task-run-review-") {
+            request.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+            request.access = zeron_proto::AccessMode::Supervised;
+            request.auto_approve = false;
+        }
         self.dispatch_with(chat_id, harness_id, request, message_id, false, 0, None)
             .await
     }
@@ -1402,6 +1516,11 @@ impl SessionsEngine {
             tracing::info!(chat = %chat_id, "auto-resume skipped: the chat moved on");
             return Ok(String::new());
         }
+        let _writer = if idle { None } else {
+            self.inner.writers.reserve(chat_id, &request.cwd, request.sandbox, |owner| {
+                lock(&self.inner.statuses).get(owner).is_some_and(is_active)
+            })?
+        };
         // Code Mode is owned by this host's provider settings and stamped in
         // `drive_run`; normalize here so parked-session routing and mid-turn
         // guards go through `code_mode_changed`.
@@ -2073,6 +2192,11 @@ impl SessionsEngine {
         };
         zeron_proto::invocation::validate_harness_invocations(prompt, harness_id)
             .map_err(EngineError::Other)?;
+        let _writer = if let Some(request) = self.last_request(chat_id) {
+            self.inner.writers.reserve(chat_id, &request.cwd, request.sandbox, |owner| {
+                lock(&self.inner.statuses).get(owner).is_some_and(is_active)
+            })?
+        } else { None };
         let user_id = message_id.unwrap_or_else(new_id);
         let bootstrap = self.warm_fork_history(chat_id, harness_id, prompt, &history_sent);
         let delivered = bootstrap.as_deref().unwrap_or(prompt);
@@ -3575,6 +3699,9 @@ impl Inner {
         let is_project_orchestrator = chat_id.starts_with("project-orchestrator-")
             || chat.as_ref().and_then(|c| c.title.as_deref()) == Some("Project Orchestrator");
         if !is_project_orchestrator {
+            if !chat_id.starts_with("task-run-") && chat.as_ref()?.space_id.is_some() {
+                return Some(format!("For an explicit request to draft a project task plan, use propose_subtasks with draft_only=true and dependencies. Do not delegate or create tasks for informational questions.\n\n{prompt}"));
+            }
             return None;
         }
         let project_id = chat
@@ -6565,8 +6692,9 @@ async fn drive_run(
             continue;
         }
         // Capacity/occupancy can settle after Done; updating it must not reopen a turn.
-        if let AgentEvent::ContextUsage { tokens, window } = &event {
-            if let Err(err) = doc_ref.update_context_usage(*tokens, *window) {
+        if let AgentEvent::ContextUsage { tokens, window, last_call } = &event {
+            let usage = zeron_proto::ContextUsage { tokens: *tokens, window: *window, last_call: *last_call };
+            if let Err(err) = doc_ref.update_context_usage(usage) {
                 tracing::warn!(%chat_id, error = %err, "context usage write failed");
             }
             continue;
@@ -7247,6 +7375,24 @@ async fn drive_run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn task_checkout_writer_guards_pending_and_live_turns() {
+        use zeron_proto::SandboxLevel::{ReadOnly,WorkspaceWrite};
+        let writers=super::CheckoutWriters::default();
+        let root=tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join(".git")).unwrap();
+        let sub=root.path().join("src");
+        std::fs::create_dir(&sub).unwrap();
+        let path=root.path().to_str().unwrap();
+        let sub=sub.to_str().unwrap();
+        let first=writers.reserve("one",path,WorkspaceWrite,|_|false).unwrap();
+        assert!(writers.reserve("two",sub,WorkspaceWrite,|_|false).is_err());
+        assert!(writers.reserve("reader",path,ReadOnly,|_|true).unwrap().is_none());
+        drop(first);
+        assert!(writers.reserve("two",sub,WorkspaceWrite,|_|true).is_err());
+        assert!(writers.reserve("two",sub,WorkspaceWrite,|_|false).unwrap().is_some());
+    }
+
     use super::*;
 
     fn session_at(status: SessionStatus, updated_at: chrono::DateTime<Utc>) -> Session {
@@ -7402,6 +7548,32 @@ mod tests {
     }
 
     use zeron_proto::{HarnessId, RunRequest, SandboxLevel};
+
+    #[tokio::test]
+    async fn task_attempt_usage_counts_worker_reports_once() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = SessionsEngine::new(
+            "host".into(),
+            Arc::new(RunJournal::open(dir.path().join("journals")).unwrap()),
+            Arc::new(HarnessRegistry::new()),
+        );
+        let usage = |cached_input_tokens| AgentEvent::Usage { input_tokens: 20, output_tokens: 6, cached_input_tokens };
+        let chat = "task-run-example";
+        sessions.inner.publish(chat, &usage(Some(8)));
+        sessions.inner.publish("task-run-other", &usage(Some(19)));
+        sessions.inner.publish(chat, &usage(Some(4)));
+        for _ in 0..2 {
+            let u = sessions.worker_usage(chat).unwrap();
+            assert_eq!((u.input_tokens, u.output_tokens, u.cached_input_tokens), (40, 12, Some(12)));
+        }
+        sessions.inner.publish(chat, &usage(None));
+        assert_eq!(sessions.worker_usage(chat).unwrap().cached_input_tokens, None);
+        assert!(sessions.chat_token_usage("new-chat").unwrap().is_none());
+        sessions.inner.publish("ordinary-chat", &usage(Some(5)));
+        assert_eq!(sessions.chat_token_usage("ordinary-chat").unwrap().unwrap().cached_input_tokens, Some(5));
+        assert!(sessions.worker_usage("ordinary-chat").is_none());
+    }
 
     #[tokio::test]
     async fn generated_image_failure_is_sanitized_even_inside_subagents() {

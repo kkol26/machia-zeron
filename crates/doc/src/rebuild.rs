@@ -54,7 +54,10 @@ pub fn rebuild_thin_doc(source: &SessionDoc) -> Result<ThinRebuild, DocError> {
         .insert("epoch", THIN_DOC_EPOCH as i64)?;
 
     if let Some(usage) = source.context_usage() {
-        thin.update_context_usage(usage.tokens, usage.window)?;
+        thin.update_context_usage(usage)?;
+    }
+    if let Some(report) = source.context_report() {
+        thin.save_context_report(&report)?;
     }
     let mut sidecar = Vec::new();
     let entries = source.read_entries()?;

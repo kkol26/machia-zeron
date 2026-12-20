@@ -20,11 +20,13 @@ local member_card = require("@self/member_card")
 local composer = require("@self/composer")
 local model_picker = require("@self/model_picker")
 local status = require("@self/status")
+local task_status_icon = require("@self/task_status_icon")
 local sidebar = require("@self/sidebar")
 export type SidebarSession = sidebar.Session
 export type SidebarChildSession = sidebar.ChildSession
 export type SidebarProject = sidebar.Project
 export type StatusKind = status.Kind
+export type TaskStatusState = task_status_icon.State
 export type Harness = model_picker.Harness
 export type Model = model_picker.Model
 export type ComposerSizes = composer.Sizes
@@ -192,6 +194,7 @@ return {
 	StatusDot = status.StatusDot,
 	StatusIcon = status.StatusIcon,
 	StatusTag = status.StatusTag,
+	TaskStatusIcon = task_status_icon,
 	-- Effects.
 	decode = require("@self/decode"),
 	effects = require("@self/effects"),

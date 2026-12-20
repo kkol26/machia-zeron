@@ -1420,6 +1420,12 @@ impl Repos {
         repo_path: &Path,
         branch: &str,
     ) -> Result<Worktree, EngineError> {
+        self.create_task_worktree(repo_path, branch, true).await
+    }
+
+    pub(crate) async fn create_task_worktree(
+        &self, repo_path: &Path, branch: &str, named: bool,
+    ) -> Result<Worktree, EngineError> {
         let repo_name = repo_path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -1472,23 +1478,18 @@ impl Repos {
         #[cfg(windows)]
         validate_windows_worktree_path(&path.to_string_lossy())?;
         std::fs::create_dir_all(&base)?;
-        let branch_name = format!("zeron/{name}");
+        let branch_name = if named { format!("zeron/{name}") } else { String::new() };
         #[cfg(windows)]
         self.add_worktree_in_two_steps(repo_path, &path, &branch_name, branch)
             .await?;
         #[cfg(not(windows))]
-        self.git(
-            &[
-                "worktree",
-                "add",
-                "-b",
-                &branch_name,
-                &path.to_string_lossy(),
-                branch,
-            ],
-            Some(repo_path),
-        )
-        .await?;
+        {
+            let destination = path.to_string_lossy();
+            let mut args = vec!["worktree", "add"];
+            if named { args.extend(["-b", &branch_name]); } else { args.push("--detach"); }
+            args.extend([&destination, branch]);
+            self.git(&args, Some(repo_path)).await?;
+        }
         let checkout = self.checkout_identity(&path).await?;
         Ok(Worktree {
             repo_path: repo_path.to_string_lossy().to_string(),
@@ -1517,19 +1518,10 @@ impl Repos {
         let git_path = windows_git_worktree_path(&path.to_string_lossy());
         #[cfg(not(windows))]
         let git_path = path.to_string_lossy();
-        self.git(
-            &[
-                "worktree",
-                "add",
-                "--no-checkout",
-                "-b",
-                branch_name,
-                &git_path,
-                base,
-            ],
-            Some(repo_path),
-        )
-        .await?;
+        let mut args = vec!["worktree", "add", "--no-checkout"];
+        if branch_name.is_empty() { args.push("--detach"); } else { args.extend(["-b", branch_name]); }
+        args.extend([&git_path, base]);
+        self.git(&args, Some(repo_path)).await?;
 
         let checkout = async {
             let head = self
@@ -2747,6 +2739,10 @@ mod tests {
         // A sibling location for the same parent is fine.
         let sibling =
             Repos::with_worktrees_root(&tmp.path().join("data2"), "test", code.join("wt"));
+        let before = sibling.branches(&repo).await.unwrap();
+        let isolated = sibling.create_task_worktree(&repo, "main", false).await.unwrap();
+        assert_eq!(sibling.current_branch(Path::new(&isolated.path)).await.unwrap(), "HEAD");
+        assert_eq!(sibling.branches(&repo).await.unwrap(), before);
         let worktree = sibling.create_worktree(&repo, "main").await.unwrap();
         assert!(Path::new(&worktree.path).starts_with(code.join("wt").join("comet")));
     }

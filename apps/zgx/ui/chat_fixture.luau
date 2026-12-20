@@ -168,20 +168,27 @@ ui.command {
 			id = "audit", projectId = "atlas", originChatId = "s2", originProposalId = "preview",
 			title = "Audit empty states", domain = "General", goal = "Audit the results page.",
 			acceptanceCriteria = { "Verify the results page." },
-			execution = { kind = "single", implementer = { harness = "claude-code", model = "sonnet" } },
+			execution = { kind = "single", implementer = { harness = "claude-code", model = "sonnet", effort = "high", fast = true } },
 			status = { kind = "proposed" },
 		}
 		local tasks_api = task_store :: any
 		tasks_api.update = function(project_id: string, task_id: string, patch: { [string]: any })
 			local stage_model = patch.stageModel
 			local stage_settings = patch.stageSettings
+			local track_edit = patch.trackEdit
 			if stage_model then
 				note(`update_stage:{task_id}:{stage_model.stageId}:{if stage_model.model then stage_model.model.model else "removed"}`)
 				if stage_model.model then note(`update_stage_effort:{tostring(stage_model.model.effort)}`) end
 			elseif stage_settings then
 				note(`update_stage_settings:{task_id}:{stage_settings.stageId}:{tostring(stage_settings.council)}:{tostring(stage_settings.quorum)}`)
+			elseif patch.goal then
+				note(`draft:{task_id}:{table.concat(patch.expectedPaths, ",")}:{table.concat(patch.declaredDeps, ",")}`)
 			elseif patch.reviewPasses then
 				note(`update_review_passes:{task_id}:{patch.reviewPasses}`)
+			elseif patch.workflowId then
+				note(`update_task:{task_id}:workflow:{patch.workflowId}`)
+			elseif patch.domain then
+				note(`update_task:{task_id}:domain:{task_store.domain_label(patch.domain)}`)
 			else
 				note("update_task:" .. task_id .. ":" .. tostring(patch.execution and patch.execution.kind))
 			end
@@ -193,7 +200,58 @@ ui.command {
 			for _, task in pool.tasks do
 				if task.id == task_id then
 					local updated = table.clone(task)
-					if stage_model then
+					if track_edit then
+						local tracks = table.clone(task.sdlcTracks or { { id = 1 } })
+						if track_edit.kind == "add" then
+							table.insert(tracks, { id = tracks[#tracks].id + 1, implementer = track_edit.model })
+						elseif track_edit.kind == "remove" then
+							for index, track in tracks do
+								if index > 1 and track.id == track_edit.trackId then
+									table.remove(tracks, index)
+									break
+								end
+							end
+						elseif track_edit.kind == "setImplementer" then
+							for index, track in tracks do
+								if track.id == track_edit.trackId then
+									local changed = table.clone(track)
+									changed.implementer = track_edit.model
+									if changed.implementers and #changed.implementers > 0 then
+										local next_list = table.clone(changed.implementers)
+										next_list[1] = track_edit.model
+										changed.implementers = next_list
+									end
+									tracks[index] = changed
+									break
+								end
+							end
+						elseif track_edit.kind == "setImplementers" then
+							for index, track in tracks do
+								if track.id == track_edit.trackId then
+									local changed = table.clone(track)
+									local list = track_edit.models or {}
+									changed.implementer = list[1]
+									changed.implementers = list
+									if track_edit.council ~= nil then
+										changed.implementerCouncil = track_edit.council
+									end
+									tracks[index] = changed
+									break
+								end
+							end
+						else
+							for index, track in tracks do
+								if track.id == track_edit.trackId then
+									local changed = table.clone(track)
+									local processes = table.clone(track.processes or {})
+									processes[track_edit.stageId] = track_edit.process
+									changed.processes = processes
+									tracks[index] = changed
+								end
+							end
+						end
+						updated.sdlcTracks = tracks
+					elseif stage_model then
 						local stages = table.clone(task.sdlcStages or {})
 						for index, stage in stages do
 							if stage.id == stage_model.stageId then
@@ -224,10 +282,50 @@ ui.command {
 							end
 						end
 						updated.sdlcStages = stages
+					elseif patch.workflowId then
+						updated.workflowId = patch.workflowId
+						local wfs = task_store.effective_workflows("project", project_id, false)
+						for _, wf in wfs do
+							if wf.id == patch.workflowId then
+								local next_tracks = {}
+								for ti, tr in (wf.tracks or {}) do
+									table.insert(next_tracks, { id = ti, implementer = task.execution.implementer })
+								end
+								updated.sdlcTracks = next_tracks
+								local t0 = (wf.tracks or {})[1]
+								if t0 and type(t0.sdlcPipeline) == "table" and #t0.sdlcPipeline > 0 then
+									local resolved = {}
+									for _, st in t0.sdlcPipeline do
+										table.insert(resolved, {
+											id = st.id,
+											name = st.name,
+											kind = st.kind,
+											models = st.models or {},
+											council = st.council == true,
+											quorum = st.quorum or "unanimous",
+											commands = st.commands or {},
+											instructions = st.instructions or "",
+											maxIterations = st.maxIterations or 2,
+											loopTarget = st.loopTarget,
+										})
+									end
+									updated.sdlcStages = resolved
+								end
+								break
+							end
+						end
+					elseif patch.domain then
+						updated.domain = patch.domain
 					elseif patch.reviewPasses then
 						local verification = table.clone(task.verification or {})
 						verification.maxReviewIterations = patch.reviewPasses
 						updated.verification = verification
+					elseif patch.goal then
+						updated.goal = patch.goal
+						updated.expectedPaths = patch.expectedPaths
+						updated.declaredDeps = patch.declaredDeps
+						updated.verification = patch.verification or task.verification
+						updated.version = (task.version or 0) + 1
 					elseif patch.execution then
 						updated.execution = patch.execution
 					end
@@ -276,6 +374,27 @@ ui.command {
 				conflicts = {},
 			},
 		}
+	end,
+}
+ui.command {
+	id = "load_shared_stage_proposal",
+	title = "Load a unified 3-stage proposal",
+	run = function()
+		local task_store = require("@account/tasks")
+		local pool = task_store.project_pools:peek()["atlas"]
+		if not pool then return end
+		local shared_stages: { task_store.ResolvedSdlcStage } = {
+			{ id = "impl", name = "Implement", kind = "work", models = { { harness = "claude-code", model = "sonnet" } }, council = false },
+			{ id = "ci", name = "CI Gate", kind = "check", commands = { "cargo test" }, council = false },
+			{ id = "rev", name = "Code Review", kind = "review", models = { { harness = "codex", model = "gpt-5.3-codex" } }, council = false },
+		}
+		local next_tasks = {}
+		for _, task in pool.tasks do
+			local copy_task = table.clone(task)
+			copy_task.sdlcStages = table.clone(shared_stages)
+			table.insert(next_tasks, copy_task)
+		end
+		task_store.project_pools:set_key("atlas", { projectId = "atlas", tasks = next_tasks, conflicts = {} })
 	end,
 }
 -- The open session with a dev server running in the background.

@@ -1,0 +1,20 @@
+use "../../apps/zgx/fonts/Geist.ttf"
+use "../../apps/zgx/fonts/Geist-SemiBold.ttf"
+import "./theme.elyx" as theme
+import "./shell.elyx" as shell
+import "./cards.elyx" as cards
+
+export screen = frame {
+  width: 1600px, height: 852px, fill: theme.colors.window,
+  children: [surface1, part2, part3, part4, part5, label6, label7, part8],
+  surface1 = frame {left: 348px, top: 42px, width: 1247px, height: 805px, fill: theme.colors.workspace, corner-radius: 0px},
+  part2 = frame : shell.titleBar {left: 0px, top: 0px},
+  part3 = frame : shell.navigation {left: 5px, top: 42px},
+  part4 = frame : shell.threadBar {left: 348px, top: 42px},
+  part5 = frame : cards.proposal {left: 591px, top: 92px},
+  label6 = text {left: 591px, top: 576px, contents: "The retry created another proposal batch with the same three tasks and dependencies. It remains proposed", font-size: 15, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  label7 = text {left: 591px, top: 600px, contents: "and awaits approval.", font-size: 15, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  part8 = frame : shell.composerBar {left: 603px, top: 686px}
+}
+
+

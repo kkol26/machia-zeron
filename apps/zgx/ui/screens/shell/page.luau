@@ -300,7 +300,7 @@ return function(props: Props): Node
 		}
 	)
 	local inline_summary = ui.use_state(nil :: string?)
-	local SUMMARY_W = 240
+	local SUMMARY_W = 320
 	local SUMMARY_RESERVE = SUMMARY_W + 8 + 12
 	local TRANSCRIPT_EXTRA = 24
 	local TRANSCRIPT_SIDE = 20
@@ -386,7 +386,7 @@ return function(props: Props): Node
 					bg = "$popover.bg", border = 1, border_color = "$border.subtle",
 					pointer_events = "auto",
 					require("@app/screens/shell/workspace_summary")(session, function() inline_summary:set(nil) end, nil, function()
-						return ui.raw(math.min(440, math.max(160, (box.height or 0) - Dock.head() - 32)), "fit summary overlay inside the chat pane")
+						return math.min(560, math.max(160, (box.height or 0) - Dock.head() - 32))
 					end),
 				}
 			end),

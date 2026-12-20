@@ -1,0 +1,38 @@
+use "../../apps/zgx/fonts/Geist.ttf"
+use "../../apps/zgx/fonts/Geist-SemiBold.ttf"
+import "./theme.elyx" as theme
+
+export screen = frame {
+  width: 760px, height: 580px, fill: theme.colors.workspace,
+  children: [label1, label2, label3, surface4, label5, label6, surface7, label8, label9, surface10, label11, label12, surface13, label14, label15, surface16, label17, label18, surface19, label20, label21, surface22, label23, label24, surface25, label26, label27, surface28],
+  label1 = text {left: 32px, top: 28px, contents: "Workspace measurements", font-size: 21, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label2 = text {left: 32px, top: 99px, contents: "Proposal", font-size: 14, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  label3 = text {left: 220px, top: 99px, contents: "760 px", font-size: 14, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface4 = frame {left: 304px, top: 103px, width: 418.00000000000006px, height: 11px, fill: theme.colors.accent, corner-radius: 3px},
+  label5 = text {left: 32px, top: 149px, contents: "Composer", font-size: 14, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  label6 = text {left: 220px, top: 149px, contents: "736 px", font-size: 14, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface7 = frame {left: 304px, top: 153px, width: 404.8px, height: 11px, fill: theme.colors.accent, corner-radius: 3px},
+  label8 = text {left: 32px, top: 199px, contents: "Sidebar", font-size: 14, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  label9 = text {left: 220px, top: 199px, contents: "339 px", font-size: 14, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface10 = frame {left: 304px, top: 203px, width: 186.45000000000002px, height: 11px, fill: theme.colors.accent, corner-radius: 3px},
+  label11 = text {left: 32px, top: 249px, contents: "Composer height", font-size: 14, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  label12 = text {left: 220px, top: 249px, contents: "120 px", font-size: 14, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface13 = frame {left: 304px, top: 253px, width: 66px, height: 11px, fill: theme.colors.accent, corner-radius: 3px},
+  label14 = text {left: 32px, top: 299px, contents: "Proposal row", font-size: 14, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  label15 = text {left: 220px, top: 299px, contents: "96 px", font-size: 14, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface16 = frame {left: 304px, top: 303px, width: 52.800000000000004px, height: 11px, fill: theme.colors.accent, corner-radius: 3px},
+  label17 = text {left: 32px, top: 349px, contents: "Title bar", font-size: 14, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  label18 = text {left: 220px, top: 349px, contents: "42 px", font-size: 14, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface19 = frame {left: 304px, top: 353px, width: 23.1px, height: 11px, fill: theme.colors.accent, corner-radius: 3px},
+  label20 = text {left: 32px, top: 399px, contents: "Thread row", font-size: 14, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  label21 = text {left: 220px, top: 399px, contents: "30 px", font-size: 14, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface22 = frame {left: 304px, top: 403px, width: 16.5px, height: 11px, fill: theme.colors.accent, corner-radius: 3px},
+  label23 = text {left: 32px, top: 449px, contents: "Button", font-size: 14, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  label24 = text {left: 220px, top: 449px, contents: "28 px", font-size: 14, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface25 = frame {left: 304px, top: 453px, width: 15.400000000000002px, height: 11px, fill: theme.colors.accent, corner-radius: 3px},
+  label26 = text {left: 32px, top: 499px, contents: "Icon", font-size: 14, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  label27 = text {left: 220px, top: 499px, contents: "16 px", font-size: 14, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface28 = frame {left: 304px, top: 503px, width: 8.8px, height: 11px, fill: theme.colors.accent, corner-radius: 3px}
+}
+
+

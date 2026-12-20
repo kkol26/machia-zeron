@@ -41,7 +41,9 @@ pub async fn run_ci_gate(worktree_dir: &Path, commands: &[String]) -> CiGateOutc
     for cmd in commands {
         let trimmed = cmd.trim();
         if trimmed.is_empty() {
-            continue;
+            all_passed = false;
+            summary_lines.push("Required check has an empty command.".to_owned());
+            break;
         }
         let res = run_one_command(worktree_dir, trimmed).await;
         if !res.passed {
@@ -147,6 +149,7 @@ mod tests {
 
     #[tokio::test]
     async fn ci_gate_runs_passing_and_failing_commands() {
+        assert!(!run_ci_gate(Path::new("."), &[" ".into()]).await.all_passed);
         let dir = tempfile::tempdir().unwrap();
         let pass = run_ci_gate(dir.path(), &["echo hello".to_owned()]).await;
         assert!(pass.all_passed);

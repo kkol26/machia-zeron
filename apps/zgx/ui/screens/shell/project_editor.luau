@@ -446,7 +446,7 @@ local function image_panel(): Node
 		relative = true,
 		overflow = "hidden",
 		rounded = "$radius.lg",
-		bg = "$surface.sunken",
+		bg = "$surface.base",
 		cursor = "grab",
 		role = "img",
 		label = ui.t("shell.sidebar.project.edit.crop"),
@@ -524,7 +524,7 @@ local function image_panel(): Node
 			w_full = true,
 			h = STAGE_H,
 			rounded = "$radius.lg",
-			bg = "$surface.sunken",
+			bg = "$surface.base",
 			items = "center",
 			justify = "center",
 			ui.div {
@@ -554,7 +554,7 @@ local function image_panel(): Node
 		h = STAGE_H,
 		rounded = "$radius.lg",
 		bg = function(): string
-			return if dropping:get() then "$hover" else "$surface.sunken"
+			return if dropping:get() then "$hover" else "$surface.base"
 		end,
 		border = 1,
 		border_color = function(): string

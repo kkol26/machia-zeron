@@ -1333,6 +1333,8 @@ pub enum AgentEvent {
     ContextUsage {
         tokens: Option<u64>,
         window: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_call: Option<ContextCallUsage>,
     },
     /// The subscription's usage as the provider reported it mid-run (Muse's
     /// `usage/changed`): the engine records it on the account the run used,
@@ -1346,6 +1348,9 @@ pub enum AgentEvent {
     /// Kept as a harness passthrough (rate-limit probes); never persisted to docs.
     #[serde(rename_all = "camelCase")]
     Usage {
+        /// Cache hits already included in input_tokens, when reported.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cached_input_tokens: Option<u64>,
         input_tokens: u64,
         output_tokens: u64,
     },
@@ -1714,6 +1719,18 @@ mod tests {
 pub struct ContextUsage {
     pub tokens: Option<u64>,
     pub window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_call: Option<ContextCallUsage>,
+}
+
+/// The latest model call, with cached input and reasoning as subsets of their totals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextCallUsage {
+    pub input: u64,
+    pub output: u64,
+    pub cached_input: Option<u64>,
+    pub reasoning_output: Option<u64>,
 }
 
 impl ContextUsage {

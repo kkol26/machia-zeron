@@ -75,9 +75,8 @@ The creation result includes the effective `kind`, `chatId`, `deviceId`,
 
 Children record `Chat.parent_chat_id` (proto) ⇄ `parentChatId` on the registry
 row (`Mutate createChat { parentChatId? }`). Any chat may delegate to any provider.
-Delegation is one level deep: a chat that has a parent creates no chats at all,
-and a new chat's parent (the origin, or an explicit `parent`) must be top-level.
-Standalone sessions have no parent.
+Subagents may delegate to their own subagents, including at deeper levels. A child
+may only create its own subagents; standalone sessions have no parent.
 
 `cloud: true` runs the child on a Cloud machine of its own (Codex or Claude
 Code), cloning the project's GitHub repository; from a Cloud chat, the parent's

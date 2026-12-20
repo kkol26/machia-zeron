@@ -212,7 +212,7 @@ end
 -- what's picked (a changed agent, model or access becomes the chat's, as the
 -- chat page's does). A message that didn't go says so on the composer's own
 -- notice line, above it, never over it.
-local function composer(chat: string, view: any, name: string, focus: State<number>, open_model: State<number>, split: boolean?, focused: (() -> boolean)?, own_draft: State<string>?, own_atoms: State<{ ComposerAtoms.AtomEntry }>?, dock_target: State<number>?): Node
+local function composer(chat: string, view: any, name: string, focus: State<number>, open_model: State<number>, split: boolean?, focused: (() -> boolean)?, own_draft: State<string>?, own_atoms: State<{ ComposerAtoms.AtomEntry }>?, dock_target: State<number>?, steer_stage: ((string) -> any)?): Node
 	-- (Its draft kept by the chat, as its picks: a switch of tabs or a
 	-- reload finds it as it was; a passage quoted from its transcript lands
 	-- in it.)
@@ -859,6 +859,15 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local said_atoms = ComposerAtoms.live(atoms)
 			local encoded = ComposerAtoms.encode(text, said_atoms)
 			local words = string.match(Quote.expand(encoded, Quote.kept(encoded, said_quotes)), "^%s*(.-)%s*$") or ""
+			if steer_stage then
+				if words == "" then return end
+				steer_stage(words):after(function()
+					if draft:peek() == text then ComposerAtoms.apply(draft, atoms, "", {}) end
+				end, function(err: any)
+					notice:set({ tone = "danger", text = tostring(err), dismissable = true })
+				end)
+				return
+			end
 			if words == "" and #carried:peek() == 0 then
 				return
 			end
@@ -1367,7 +1376,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 					hidden = function(): boolean
 						return split and focused_now()
 					end,
-					Dock.Dock { height = dock_h, composer = composer(chat, view, `lane.{slot}`, focus, open_model, data.split == true, if split then focused_now else nil, lane_draft, lane_atoms, dock_target), id = `lane-composer-{slot}` },
+					Dock.Dock { height = dock_h, composer = composer(chat, view, `lane.{slot}`, focus, open_model, data.split == true, if split then focused_now else nil, lane_draft, lane_atoms, dock_target, data.steer_stage), id = `lane-composer-{slot}` },
 				},
 			}
 			if zone then

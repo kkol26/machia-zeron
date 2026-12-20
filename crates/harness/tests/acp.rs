@@ -216,7 +216,8 @@ async fn happy_path_maps_chunks_tools_diffs_plans_and_commands() {
     // Context occupancy has a dedicated event; billing usage stays separate.
     assert!(events.contains(&AgentEvent::ContextUsage {
         tokens: Some(1200),
-        window: Some(500000)
+        window: Some(500000),
+        last_call: None,
     }));
     assert!(!events.iter().any(|e| matches!(e, AgentEvent::Usage { .. })));
 
@@ -1690,6 +1691,7 @@ async fn stale_prompt_complete_never_settles_a_newer_turn() {
     ));
     // Grok-style `_meta` usage on the response is captured.
     assert!(events.contains(&AgentEvent::Usage {
+        cached_input_tokens: None,
         input_tokens: 9,
         output_tokens: 4
     }));

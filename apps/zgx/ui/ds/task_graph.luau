@@ -91,10 +91,10 @@ function M.Graph(props: GraphProps): Node
 		p = if compact then "$space.2" else "$space.4",
 	}
 	if compact then
-		root_props.bg = "$surface.sunken"
+		root_props.bg = "$surface.base"
 		root_props.rounded = "$radius.md"
 		root_props.border = 1
-		root_props.border_color = "$border.subtle"
+		root_props.border_color = "$border"
 		table.insert(root_props, ui.text {
 			"Execution dependency graph",
 			text_size = "$font.size.xs",
@@ -152,12 +152,21 @@ function M.Graph(props: GraphProps): Node
 			local cards: { Node } = {}
 			for _, t in layer do
 				local sk = tasks_store.status_kind(t)
+				local evals = tasks_store.evaluate_dependencies(t, items)
 				local dep_labels: { string } = {}
-				for _, d in (t.declaredDeps or {}) do
-					table.insert(dep_labels, `after {title_by_id[d] or d}`)
-				end
-				for _, d in (t.managerDeps or {}) do
-					table.insert(dep_labels, `sequenced: {title_by_id[d] or d}`)
+				local has_unresolved = false
+				for _, ev in evals do
+					if ev.state ~= "satisfied" and ev.state ~= "waived" then
+						has_unresolved = true
+					end
+					local prefix = if ev.state == "waived" then "waived: "
+						elseif ev.state == "wrongTarget" then "wrong target: "
+						elseif ev.state == "unresolvedCancelled" then "cancelled: "
+						elseif ev.state == "legacyUnclear" then "unclear: "
+						elseif ev.kind == "schedulingHold" then "hold: "
+						elseif ev.kind == "deliveredOutcome" then "outcome: "
+						else "needs revision: "
+					table.insert(dep_labels, `{prefix}{ev.title}`)
 				end
 				table.insert(
 					cards,
@@ -167,7 +176,7 @@ function M.Graph(props: GraphProps): Node
 						gap = "$space.1",
 						bg = "$surface.raised",
 						border = 1,
-						border_color = if #(t.managerDeps or {}) > 0 then "$zeron.status.approval" else "$border.subtle",
+						border_color = if has_unresolved or #(t.managerDeps or {}) > 0 then "$zeron.status.approval" else "$border.subtle",
 						on_click = if props.on_select
 							then function()
 								(props.on_select :: any)(t)

@@ -34,7 +34,14 @@ M.collapsed = ui.persist("shell_collapsed", false)
 -- in the main workspace. Nil leaves the area below the project selector blank.
 M.project = ui.persist("shell_workspace_project", nil :: string?)
 M.project_tool = ui.persist("shell_workspace_project_tool", "threads")
-M.zeron_projects = ui.persist("shell_zeron_projects", false)
+if M.project_tool:peek() ~= "threads" then
+	M.project_tool:set("threads")
+end
+M.zeron_projects_switch = false
+M.zeron_projects = ui.persist("shell_zeron_projects", true)
+if not M.zeron_projects_switch and not M.zeron_projects:peek() then
+	M.zeron_projects:set(true)
+end
 M.project_popup = ui.state("shell_project_popup", nil :: { project: string, tool: string }?)
 M.tool_project = ui.computed(function(): string?
 	local popup = M.project_popup:get()
@@ -61,18 +68,6 @@ function M.open_workspace(destination: string)
 	end)
 end
 
-M.project_tool_pins = ui.persist("shell_workspace_project_tool_pins", {
-	"threads",
-	"bots",
-	"tasks",
-	"model_settings",
-	"files",
-	"workflows",
-	"commands",
-	"sources",
-	"pull_requests",
-	"settings",
-} :: { string })
 M.include_project_chats = ui.persist("shell_workspace_include_project_chats", false)
 M.included_chat_projects = ui.persist("shell_workspace_included_chat_projects", {} :: { string })
 -- A contextual entry into Devices settings (Mobile or Hosts), when the

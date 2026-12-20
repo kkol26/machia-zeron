@@ -241,7 +241,7 @@ test("a settings link (About's rows): Open, as its click, and Copy link", functi
 	app:command("settings_stub.sign_in")
 	app:command("shell.settings")
 	app:frames(20)
-	app:click('#settings-nav >> role:tab "About & updates"')
+	app:click('#settings-nav >> role:tab "About"')
 	app:frames(30)
 	app:set_state("about", { app_version = "0.2.131", app_build = "1793000000", available = false, engine_version = "0.2.131" })
 	app:frames(6)

@@ -1,7 +1,7 @@
 /**
  * Delegation from a Cloud machine: the machine of a main chat starts Cloud
  * sessions for child chats (each on a machine of its own), sees and manages
- * those children, and nothing else — no other main chat, no grandchildren.
+   * those children, and nothing else — no other main chat or grandchildren.
  */
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
@@ -192,8 +192,8 @@ describe("Cloud delegates", () => {
     expect((await call("DELETE", `/cloud/${u.orgId}`, runner)).status).toBe(403);
   });
 
-  it("starts children only for the chat it hosts, and children start none", async () => {
-    const { u, main, other, runner } = await world();
+  it("starts children only for the chat it hosts, including nested children", async () => {
+    const { u, user, main, other, runner } = await world();
     // For another main chat, or as if it were the user (no parent).
     expect((await startChild(u, runner, `x-${rand()}`, other.chatId)).status).toBe(403);
     const asUser = await call("POST", `/cloud/${u.orgId}/sessions`, runner, {
@@ -205,15 +205,18 @@ describe("Cloud delegates", () => {
     // Only Cloud's agents.
     expect((await startChild(u, runner, `x-${rand()}`, main.chatId, { config: { harness: "cursor" } })).status).toBe(400);
 
-    // A child's own machine can't start grandchildren.
+    // A child can start its own child, but cannot act for its parent.
     const child = `child-${rand()}`;
     const { deviceId } = (await (await startChild(u, runner, child, main.chatId)).json()) as { deviceId: string };
     const key = await runnerKey();
     expect((await enroll(u, deviceId, await enrollCodeFor(deviceId), key.publicKey)).status).toBe(200);
     const childRunner = `Bearer ${await runnerToken(u, deviceId, key)}`;
+    expect((await startChild(u, childRunner, `x-${rand()}`, main.chatId)).status).toBe(403);
+    // Leave room under the test deployment's two-machine limit.
+    expect((await call("POST", `/cloud/${u.orgId}/sessions/${main.chatId}/sleep`, user, {})).status).toBe(200);
+    await waitForSession(u, main.chatId, "sleeping");
     const grandchild = await startChild(u, childRunner, `g-${rand()}`, child);
-    expect(grandchild.status).toBe(403);
-    expect(await grandchild.json()).toMatchObject({ error: "too_deep" });
+    expect(grandchild.status, await grandchild.clone().text()).toBe(200);
   });
 
   it("wakes a sleeping Cloud chat when it sends to it, as a person's send would", async () => {

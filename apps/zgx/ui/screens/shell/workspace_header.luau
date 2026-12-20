@@ -699,7 +699,7 @@ function M.chat_actions(id: string, chat: () -> string?, focus: (() -> ())?, inl
 		ui.row { hidden = compact, M.button(id .. "-copy-link", "Copy conversation link", "upload-minimalistic", copy_link) },
 		if inline_summary then info else ui.popover(Menu.panel {
 			open = summary, anchor = info, placement = { side = "bottom", align = "end", offset = 6 },
-			w = 240,
+			w = 320,
 			ui.presence(function(): string
 				return if summary:get() then chat() or "" else ""
 			end, function(session: string): Node

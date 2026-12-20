@@ -305,10 +305,22 @@ pub mod methods {
     pub const UPDATE_PROJECT_TASK: &str = "UpdateProjectTask";
     pub const APPROVE_SUBTASK_PROPOSAL: &str = "ApproveSubtaskProposal";
     pub const CANCEL_PROJECT_TASK: &str = "CancelProjectTask";
+    pub const COMPLETE_PROJECT_TASK: &str = "CompleteProjectTask";
+    pub const STOP_PROJECT_TASK: &str = "StopProjectTask";
+    pub const RESUME_PROJECT_TASK: &str = "ResumeProjectTask";
+    pub const REVISE_TASK_STAGE: &str = "ReviseTaskStage";
+    pub const REMOVE_TASK_FROM_BOARD: &str = "RemoveTaskFromBoard";
+    pub const RESTORE_TASK_TO_BOARD: &str = "RestoreTaskToBoard";
+    pub const RESOLVE_TASK_DEPENDENCY: &str = "ResolveTaskDependency";
     pub const RESOLVE_TASK_CONFLICT: &str = "ResolveTaskConflict";
+    pub const TASK_PREVIEW: &str = "TaskPreview";
+    pub const TASK_DECISIONS: &str = "TaskDecisions";
+    pub const DELIVER_TASK_ATTEMPT: &str = "DeliverTaskAttempt";
     pub const SELECT_TASK_ATTEMPT: &str = "SelectTaskAttempt";
     pub const GET_TASK_SETTINGS: &str = "GetTaskSettings";
+    pub const GET_PROJECT_TOKEN_USAGE: &str = "GetProjectTokenUsage";
     pub const SET_TASK_SETTINGS: &str = "SetTaskSettings";
+    pub const SET_TASK_EXECUTION_DEFAULT: &str = "SetTaskExecutionDefault";
     pub const SET_TASK_COMPLETION_RULE: &str = "SetTaskCompletionRule";
     pub const SET_PROJECT_TASK_AUTO_QUEUE: &str = "SetProjectTaskAutoQueue";
     pub const GET_PROJECT_RULES: &str = "GetProjectRules";
@@ -317,6 +329,7 @@ pub mod methods {
     // its host's runtime: `{chatId, taskId}`, relay-forwardable.
     pub const STOP_BACKGROUND_TASK: &str = "StopBackgroundTask";
     pub const READ_BACKGROUND_TASK_OUTPUT: &str = "ReadBackgroundTaskOutput";
+    pub const GET_CHAT_CONTEXT_REPORT: &str = "GetChatContextReport";
     /// `{chatId, taskIds, waiting?}` → `{matched, unmatched}`: the agent says
     /// it waits on these of its background processes (or, `waiting` false,
     /// no longer), so its turn's end reads as a wait (Zeron's MCP
@@ -797,6 +810,7 @@ pub fn local_only(method: &str) -> bool {
         method,
         methods::ACCESS_TOKEN
             | methods::STEP_UP
+            | methods::GET_PROJECT_TOKEN_USAGE
             // This device's background engine: whether it outlives its app.
             | methods::GET_BACKGROUND_SETTINGS
             | methods::SET_BACKGROUND_SETTINGS
@@ -1208,8 +1222,18 @@ mod tests {
         for method in [
             methods::APPROVE_SUBTASK_PROPOSAL,
             methods::CANCEL_PROJECT_TASK,
+            methods::COMPLETE_PROJECT_TASK,
+            methods::STOP_PROJECT_TASK,
+            methods::RESUME_PROJECT_TASK,
+            methods::REVISE_TASK_STAGE,
+            methods::REMOVE_TASK_FROM_BOARD,
+            methods::RESTORE_TASK_TO_BOARD,
+            methods::RESOLVE_TASK_DEPENDENCY,
             methods::RESOLVE_TASK_CONFLICT,
             methods::SELECT_TASK_ATTEMPT,
+            methods::DELIVER_TASK_ATTEMPT,
+            methods::TASK_PREVIEW,
+            methods::TASK_DECISIONS,
             methods::CREATE_PROJECT_TASK,
             methods::UPDATE_PROJECT_TASK,
             methods::SET_PROJECT_RULES,

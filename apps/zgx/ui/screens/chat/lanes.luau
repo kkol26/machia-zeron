@@ -172,9 +172,9 @@ local function ask_of(child: string): any
 	table.insert(answers, { id = "open", label = locale.s(if picks then "chat.delegates.other" else "chat.delegates.answer"), primary = not picks })
 	return { id = ask.request, words = ask.detail, options = picks, answers = answers }
 end
-function M.tasks(session: string?): { any }
+function M.tasks(session: string?, native: { any }?): { any }
 	local asking, active, finished = {}, {}, {}
-	for _, s in subagents:get() do
+	for _, s in native or subagents:get() do
 		local task = { id = s.ref, kind = "agent", name = s.title }
 		if s.status == "done" or s.status == "failed" then
 			task.ended = s.status

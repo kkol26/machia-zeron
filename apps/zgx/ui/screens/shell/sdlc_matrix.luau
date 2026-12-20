@@ -33,6 +33,7 @@ export type SlantDef = {
 	id: string,
 	name: string,
 	instructions: string?,
+	workflowId: string?,
 }
 
 local function chat_store(): any
@@ -250,7 +251,12 @@ function M.effective_slants(scope: Scope, pid: string?, reactive: boolean): { Sl
 		local out: { SlantDef } = {}
 		for _, s in entry.slants do
 			if type(s) == "table" and type(s.id) == "string" and type(s.name) == "string" then
-				table.insert(out, { id = s.id, name = s.name, instructions = s.instructions })
+				table.insert(out, {
+					id = s.id,
+					name = s.name,
+					instructions = s.instructions,
+					workflowId = if type(s.workflowId) == "string" and s.workflowId ~= "" then s.workflowId else nil,
+				})
 			end
 		end
 		return out
@@ -308,7 +314,7 @@ local function seed_pipeline_from_legacy(entry: { [string]: any }): { SdlcStage 
 	return stages
 end
 
-function M.effective_pipeline(scope: Scope, pid: string?, reactive: boolean): { SdlcStage }
+local function saved_pipeline(scope: Scope, pid: string?, reactive: boolean): { SdlcStage }
 	local entry = read_entry(scope, pid, reactive)
 	if type(entry.sdlc_pipeline) == "table" and #entry.sdlc_pipeline > 0 then
 		return entry.sdlc_pipeline :: { SdlcStage }
@@ -330,8 +336,107 @@ function M.effective_pipeline(scope: Scope, pid: string?, reactive: boolean): { 
 	return seed_pipeline_from_legacy(entry)
 end
 
+function M.effective_pipeline(scope: Scope, pid: string?, reactive: boolean): { SdlcStage }
+	local stages = saved_pipeline(scope, pid, reactive)
+	local implementation: SdlcStage? = nil
+	local rest: { SdlcStage } = {}
+	for _, stage in stages do
+		if stage.id == "implementation" then
+			implementation = clone_stages({ stage })[1]
+		else
+			table.insert(rest, stage)
+		end
+	end
+	local required = implementation or tasks_store.default_sdlc_pipeline()[1]
+	required.kind = "work"
+	required.onlySlants = {}
+	required.skipByDefault = false
+	required.loopTarget = nil
+	for slant, override in required.slantOverrides or {} do
+		if override.mode == "skip" then (required.slantOverrides :: { [string]: SlantStageOverride })[slant] = nil end
+	end
+	table.insert(rest, 1, required)
+	return rest
+end
+
+local function clone_workflow_list(list: { tasks_store.WorkflowPreset }): { tasks_store.WorkflowPreset }
+	local out: { tasks_store.WorkflowPreset } = {}
+	for _, wf in list do
+		local tracks_copy: { tasks_store.WorkflowTrack } = {}
+		for _, tr in (wf.tracks or {}) do
+			table.insert(tracks_copy, {
+				id = tr.id,
+				name = tr.name,
+				sdlcPipeline = clone_stages(tr.sdlcPipeline or {}),
+			})
+		end
+		table.insert(out, {
+			id = wf.id,
+			name = wf.name,
+			tracks = tracks_copy,
+		})
+	end
+	return out
+end
+
+local active_workflow_view = ui.state("sdlc_viewing_workflow_id", {} :: { [string]: string })
+local active_track_index = ui.state("sdlc_active_track_idx", {} :: { [string]: number })
+local project_overrides_only = ui.state("sdlc_project_overrides_only", false)
+
+local function viewing_workflow_and_track(
+	scope: Scope,
+	pid: string?,
+	base_stages: { SdlcStage },
+	reactive: boolean
+): ({ tasks_store.WorkflowPreset }, tasks_store.WorkflowPreset, string, number)
+	local prefix = if scope == "global" then "global" else "project"
+	local wfs = tasks_store.effective_workflows(scope, pid, reactive, base_stages)
+	local active_id = tasks_store.active_workflow_id(scope, pid, reactive, base_stages)
+	local view_map = if reactive then active_workflow_view:get() else active_workflow_view:peek()
+	local chosen_id = view_map[prefix] or active_id
+	local chosen_wf: tasks_store.WorkflowPreset? = nil
+	for _, wf in wfs do
+		if wf.id == chosen_id then
+			chosen_wf = wf
+			break
+		end
+	end
+	if not chosen_wf then
+		chosen_wf = wfs[1]
+	end
+	local wf = chosen_wf :: tasks_store.WorkflowPreset
+	local t_map = if reactive then active_track_index:get() else active_track_index:peek()
+	local t_idx = math.clamp(t_map[prefix] or 1, 1, math.max(1, #(wf.tracks or {})))
+	return wfs, wf, active_id, t_idx
+end
+
 local function mutate_pipeline(scope: Scope, pid: string?, mutator: ({ SdlcStage }) -> { SdlcStage })
 	local cur = clone_stages(M.effective_pipeline(scope, pid, false))
+	local wfs, viewing_wf, active_id, t_idx = viewing_workflow_and_track(scope, pid, cur, false)
+	local next_wfs = clone_workflow_list(wfs)
+	local target_wf: tasks_store.WorkflowPreset? = nil
+	for _, wf in next_wfs do
+		if wf.id == viewing_wf.id then
+			target_wf = wf
+			break
+		end
+	end
+	if target_wf and target_wf.tracks[t_idx] then
+		local track_stages = if target_wf.id == active_id and t_idx == 1
+			then cur
+			else clone_stages(target_wf.tracks[t_idx].sdlcPipeline or cur)
+		if #track_stages == 0 then
+			track_stages = clone_stages(cur)
+		end
+		local updated = mutator(track_stages)
+		target_wf.tracks[t_idx].sdlcPipeline = updated
+		if target_wf.id == active_id and t_idx == 1 then
+			write_entry_key(scope, pid, "sdlc_pipeline", updated)
+			tasks_store.sync_sdlc_pipeline_to_engine(scope, pid, updated, M.effective_slants(scope, pid, false))
+		end
+		tasks_store.sync_workflows_to_engine(scope, pid, next_wfs, active_id)
+		return
+	end
 	local updated = mutator(cur)
 	write_entry_key(scope, pid, "sdlc_pipeline", updated)
 	tasks_store.sync_sdlc_pipeline_to_engine(scope, pid, updated, M.effective_slants(scope, pid, false))
@@ -346,7 +451,7 @@ local function mutate_slants(scope: Scope, pid: string?, mutator: ({ any }) -> {
 		end
 	else
 		for _, s in M.effective_slants(scope, pid, false) do
-			table.insert(cur, { id = s.id, name = s.name, instructions = s.instructions })
+			table.insert(cur, { id = s.id, name = s.name, instructions = s.instructions, workflowId = s.workflowId })
 		end
 	end
 	local updated = mutator(cur)
@@ -430,6 +535,9 @@ function M.promote_project_to_global(pid: string, rules_project_id: string)
 	g.instructions.orchestrator = orch_instr
 	global_prefs:set(g)
 
+	local wfs = tasks_store.effective_workflows("project", pid, false, stages)
+	local active_id = tasks_store.active_workflow_id("project", pid, false, stages)
+	tasks_store.sync_workflows_to_engine("global", nil, clone_workflow_list(wfs), active_id)
 	tasks_store.sync_sdlc_pipeline_to_engine("global", nil, stages, slants)
 	tasks_store.sync_instructions_to_engine("global", nil, { chat_breakdown = cb_instr, orchestrator = orch_instr })
 	local ok_rules, rules_prom = pcall(tasks_store.copy_completion_rules_to_global, rules_project_id)
@@ -447,7 +555,7 @@ end
 -- ---------------------------------------------------------------------------
 -- Shared UI state for Matrix view mode, Slant Lens, and Dialogs
 -- ---------------------------------------------------------------------------
-local matrix_mode = ui.persist("sdlc_settings_view_mode", "matrix" :: "matrix" | "lens")
+local matrix_mode = ui.persist("sdlc_settings_view_mode", "lens" :: "matrix" | "lens")
 local active_lens = ui.state("sdlc_active_lens", "base" :: string)
 
 -- Cell editor dialog state
@@ -492,6 +600,93 @@ local rule_pid = ui.state("sdlc_rule_dialog_pid", nil :: string?)
 local rule_kind = ui.state("sdlc_rule_dialog_kind", "orchestrator" :: "chat_breakdown" | "orchestrator")
 local rule_text = ui.state("sdlc_rule_dialog_text", "")
 local lens_selected_stage = ui.state("sdlc_lens_selected_stage", "implementation" :: string)
+local lens_extra_popup_key = ui.state("sdlc_lens_extra_popup_key", nil :: string?)
+local LENS_INLINE_MODEL_LIMIT = 2
+
+local LensExtraModelsPopover = ui.component(function(props: {
+	button_id: string,
+	panel_id: string,
+	expand_key: string,
+	extra_count: number,
+	rows: () -> { Node },
+}): Node
+	local open = ui.use_state(lens_extra_popup_key:peek() == props.expand_key)
+	ui.effect(function()
+		if open:get() then
+			lens_extra_popup_key:set(props.expand_key)
+		elseif lens_extra_popup_key:peek() == props.expand_key then
+			lens_extra_popup_key:set(nil)
+		end
+	end)
+
+	local trigger = ds.Button {
+		id = props.button_id,
+		tone = "secondary",
+		size = "xs",
+		on_click = function()
+			open:set(not open:peek())
+		end,
+		ui.text { `+{props.extra_count} more`, text_size = "$font.size.xs", wrap = false },
+	}
+
+	return ui.popover(ds.Menu.panel {
+		open = open,
+		anchor = trigger,
+		placement = { side = "bottom", align = "start", offset = 6 },
+		w = 296,
+		label = `More models ({props.extra_count})`,
+		ui.presence(function(): boolean
+			return open:get()
+		end, function(visible: boolean): Node
+			if not visible then
+				return ui.div {}
+			end
+			return ui.column {
+				id = props.panel_id,
+				w_full = true,
+				p = "$space.2",
+				gap = "$space.2",
+				focusable = true,
+				focus = { outline = 0 },
+				on_mount = function(el)
+					el:focus()
+				end,
+				on_key = function(e): boolean
+					if e.key == "Escape" then
+						open:set(false)
+						return true
+					end
+					return false
+				end,
+				ui.row {
+					w_full = true,
+					items = "center",
+					justify = "between",
+					ui.text { `More models ({props.extra_count})`, text_size = "$font.size.xs", weight = "$font.weight.semibold", color = "$text.secondary" },
+					ds.IconButton {
+						icon = "close-thin",
+						label = "Close",
+						size = "sm",
+						tone = "quiet",
+						on_click = function()
+							open:set(false)
+						end,
+					},
+				},
+				ds.Menu.Rule(),
+				ui.scroll {
+					w_full = true,
+					max_h = 260,
+					ui.column {
+						w_full = true,
+						gap = "$space.1",
+						props.rows(),
+					},
+				},
+			}
+		end, { w_full = true }),
+	})
+end)
 
 local function find_stage(list: { SdlcStage }, id: string): SdlcStage?
 	for _, s in list do
@@ -586,9 +781,9 @@ local function parse_commands_text(raw: string): { string }
 	return out
 end
 
-local function cell_model_assignments(list: { ModelSlotConfig }, council: boolean): { ModelSlotConfig }?
+local function cell_model_assignments(list: { ModelSlotConfig }, _council: boolean): { ModelSlotConfig }?
 	local out: { ModelSlotConfig } = {}
-	local multiple = council and #list > 1
+	local multiple = #list > 1
 	for i, draft in list do
 		local slot = clone_slot(draft)
 		if type(slot.model) ~= "string" or slot.model == "" then
@@ -596,7 +791,7 @@ local function cell_model_assignments(list: { ModelSlotConfig }, council: boolea
 				continue
 			end
 			-- The first row displays the default until a model is explicitly chosen.
-			-- Keep that model when the user adds other members to the council.
+			-- Keep that model when the user adds other members.
 			local default = if i == 1 then catalog_default_model() else nil
 			if not default then
 				return nil
@@ -605,9 +800,6 @@ local function cell_model_assignments(list: { ModelSlotConfig }, council: boolea
 			slot.harness = resolve_harness(default)
 		end
 		table.insert(out, slot)
-		if not council then
-			break
-		end
 	end
 	return out
 end
@@ -729,6 +921,7 @@ local function add_preset_stage(preset: { id: string, name: string, kind: SdlcSt
 end
 
 local function remove_stage(scope: Scope, pid: string?, stage_id: string)
+	if stage_id == "implementation" then return end
 	local next_selected: string? = nil
 	mutate_pipeline(scope, pid, function(list: { SdlcStage }): { SdlcStage }
 		if #list <= 1 then
@@ -800,6 +993,7 @@ local function save_stage_dialog()
 end
 
 local function remove_stage(scope: Scope, pid: string?, stage_id: string)
+	if stage_id == "implementation" then return end
 	local next_selected: string? = nil
 	mutate_pipeline(scope, pid, function(list: { SdlcStage }): { SdlcStage }
 		if #list <= 1 then
@@ -821,7 +1015,7 @@ end
 
 local function delete_stage_dialog()
 	local edit_id = stage_edit_id:peek()
-	if not edit_id then
+	if not edit_id or edit_id == "implementation" then
 		return
 	end
 	local scope = stage_scope:peek()
@@ -842,6 +1036,7 @@ local function delete_stage_dialog()
 end
 
 local function remove_stage(scope: Scope, pid: string?, stage_id: string)
+	if stage_id == "implementation" then return end
 	local next_selected: string? = nil
 	mutate_pipeline(scope, pid, function(list: { SdlcStage }): { SdlcStage }
 		if #list <= 1 then
@@ -866,6 +1061,7 @@ local function remove_stage(scope: Scope, pid: string?, stage_id: string)
 end
 
 local function move_stage(scope: Scope, pid: string?, source: string, target: string)
+	if source == "implementation" or target == "implementation" then return end
 	mutate_pipeline(scope, pid, function(list)
 		local from, to
 		for i, stage in list do
@@ -994,6 +1190,8 @@ local SlotPicker = ui.component(function(props: {
 	initial: ModelSlotConfig?,
 	label: string?,
 	unset_label: string?,
+	tone: ("filled" | "ghost" | "chip")?,
+	w_full: boolean?,
 	on_change: (ModelSlotConfig) -> (),
 	on_remove: (() -> ())?,
 }): Node
@@ -1022,16 +1220,21 @@ local SlotPicker = ui.component(function(props: {
 		})
 	end)
 
+	local is_chip = props.tone == "chip" or props.tone == "ghost"
 	return ui.row {
 		id = props.row_id,
-		w_full = true,
-		gap = "$space.1",
+		w_full = if props.w_full ~= nil then props.w_full else not is_chip,
+		shrink = if is_chip and not props.w_full then 0 else nil,
+		justify = if props.w_full then "between" else nil,
+		gap = if is_chip then ui.raw(2, "tight chip remove gap") else "$space.1",
 		items = "center",
 		ui.div {
-			grow = 1,
-			min_w = 0,
+			grow = if is_chip then nil else 1,
+			min_w = if is_chip then nil else 0,
+			shrink = if is_chip then 0 else nil,
 			ds.ModelPicker {
 				label = props.label,
+				tone = props.tone,
 				browse_all = true,
 				always_expanded = true,
 				model = model_s,
@@ -1059,10 +1262,10 @@ local SlotPicker = ui.component(function(props: {
 		},
 		if props.on_remove
 			then ds.IconButton {
-				icon = "trash-bin-minimalistic",
+				icon = if is_chip then "close-thin" else "trash-bin-minimalistic",
 				label = ui.t("common.delete"),
 				size = "sm",
-				tone = "danger",
+				tone = if is_chip then "quiet" else "danger",
 				on_click = props.on_remove,
 			}
 			else nil,
@@ -1265,8 +1468,10 @@ local function IntakeStrip(scope: Scope, pid: string?, compact: boolean): Node
 			basis = 0,
 			min_w = 0,
 			ds.Settings.Group {
+				h_full = true,
 				ui.row {
 					w_full = true,
+					grow = 1,
 					px = "$space.4",
 					py = "$space.3",
 					items = "center",
@@ -1294,32 +1499,34 @@ local function IntakeStrip(scope: Scope, pid: string?, compact: boolean): Node
 			basis = 0,
 			min_w = 0,
 			ds.Settings.Group {
-				ui.row {
+				h_full = true,
+				ui.column {
 					w_full = true,
+					grow = 1,
 					px = "$space.4",
 					py = "$space.3",
-					items = "center",
 					justify = "between",
-					gap = "$space.3",
-					ui.column {
-						grow = 1,
-						min_w = 0,
-						gap = "$space.1",
-						ui.row {
-							items = "center",
-							gap = "$space.2",
-							wrap = true,
-							ui.text { "Task Orchestrator", text_size = "$font.size.sm", weight = "$font.weight.medium", color = "$text.primary" },
-						},
-						ui.text { "Routes & arranges tasks produced in chats (non-conversational).", text_size = "$font.size.xs", color = "$text.secondary", wrap = true },
-					},
+					gap = "$space.2",
 					ui.row {
-						items = "center",
-						gap = "$space.1",
-						shrink = 0,
-						ui.div { w = 180, picker },
+						w_full = true,
+						items = "start",
+						justify = "between",
+						gap = "$space.3",
+						ui.column {
+							grow = 1,
+							min_w = 0,
+							gap = "$space.1",
+							ui.row {
+								items = "center",
+								gap = "$space.2",
+								wrap = true,
+								ui.text { "Task Orchestrator", text_size = "$font.size.sm", weight = "$font.weight.medium", color = "$text.primary" },
+							},
+							ui.text { "Routes & arranges tasks produced in chats (non-conversational).", text_size = "$font.size.xs", color = "$text.secondary", wrap = true },
+						},
 						instr_btn,
 					},
+					picker,
 				},
 			},
 		},
@@ -1466,7 +1673,7 @@ local function MatrixStageRows(props: {
 			top = math.floor((centers[edge.from_idx] + y_target) / 2 - 9),
 			w = 28, h = 18,
 			items = "center", justify = "center",
-			rounded = "$radius.full", bg = "$surface.overlay",
+			rounded = "$radius.full", bg = "$surface.raised",
 			border = 1, border_color = edge.color,
 			cursor = "pointer",
 			label = `Edit loop from {source.name} to {target.name}`,
@@ -1800,16 +2007,16 @@ local MatrixTable = ui.component(function(props: { scope: Scope, pid: string?, s
 				ui.div {
 					id = `{prefix}-matrix-drag-{stage.id}`,
 					shrink = 0,
-					cursor = "grab",
-					label = `Drag {stage.name} to reorder`,
-					on_drag = function(): any
+					cursor = if stage.id == "implementation" then nil else "grab",
+					label = if stage.id == "implementation" then "Required implementation stage" else `Drag {stage.name} to reorder`,
+					on_drag = if stage.id ~= "implementation" then function(): any
 						return { matrix = prefix, pid = pid, kind = "stage", id = stage.id }
-					end,
+					end else nil,
 					on_drag_end = function() matrix_drop:set(nil) end,
 					drag_preview = function(): Node
 						return ui.text { stage.name, color = "$text.primary", bg = "$surface.overlay" }
 					end,
-					ds.Icon { name = "grip", size = 16, color = "$text.tertiary" },
+					ds.Icon { name = if stage.id == "implementation" then "shield-check" else "grip", size = 16, color = "$text.tertiary" },
 				},
 				ui.button {
 					id = `{prefix}-matrix-stage-edit-{stage.id}`,
@@ -1852,7 +2059,7 @@ local MatrixTable = ui.component(function(props: { scope: Scope, pid: string?, s
 					tooltip = "Remove stage",
 					size = "sm",
 					tone = "danger",
-					disabled = #stages <= 1,
+					disabled = #stages <= 1 or stage.id == "implementation",
 					on_click = function()
 						remove_stage(scope, pid, stage.id)
 					end,
@@ -1941,6 +2148,380 @@ end)
 -- ---------------------------------------------------------------------------
 -- Slant Lens Vertical Pipeline Spine + Wide Stage Inspector
 -- ---------------------------------------------------------------------------
+
+local function flow_forward_connector(arrow_w: number, highlighted: boolean): Node
+	return ui.canvas {
+		w = arrow_w,
+		h = 24,
+		shrink = 0,
+		pointer_events = "none",
+		draw = function(c, w, h)
+			local mid = h / 2
+			local col = if highlighted then "$accent" else "$border.strong"
+			c:circle(2.5, mid, 2.2, col)
+			c:line(4.5, mid, w - 7, mid, col, 1.5, { cap = "round" })
+			local head = ui.path()
+				:move(w - 1.5, mid)
+				:line(w - 7.5, mid - 3.5)
+				:line(w - 7.5, mid + 3.5)
+				:close()
+			c:fill(head, col)
+		end,
+	}
+end
+
+local function HorizontalFlowDiagram(props: {
+	prefix: string,
+	scope: Scope,
+	pid: string?,
+	tracks: { tasks_store.WorkflowTrack },
+	active_track_idx: number,
+	active_slant: SlantDef?,
+	selected_stage_id: () -> string,
+	on_select_stage: (track_idx: number, stage_id: string) -> (),
+	on_add_stage: (() -> ())?,
+	on_add_track: (() -> ())?,
+}): Node
+	local tracks = props.tracks
+	local active_slant = props.active_slant
+	local track_rows: { Node } = {}
+	local multi = #tracks > 1
+	local viewport, content = ui.ref(), ui.ref()
+	local offset = ui.use_state(0)
+	local widest_track = 0
+	local Rail = require("@ds/rail")
+
+	for t_i, tr in tracks do
+		local t_idx = t_i
+		local raw_stages = if type(tr.sdlcPipeline) == "table" and #tr.sdlcPipeline > 0
+			then tr.sdlcPipeline
+			else M.effective_pipeline(props.scope, props.pid, false)
+
+		local visible_stages: { SdlcStage } = {}
+		for _, st in raw_stages do
+			local applies = if active_slant then is_scoped_to(st, active_slant.id) else true
+			local ov = if active_slant and st.slantOverrides then st.slantOverrides[string.lower(active_slant.id)] else nil
+			local skipped = (ov ~= nil and ov.mode == "skip") or (st.skipByDefault and not (ov and ov.mode == "override"))
+			if st.id == "implementation" or (applies and not skipped) then
+				table.insert(visible_stages, st)
+			end
+		end
+
+		local card_w = if multi then 188 else 204
+		local arrow_w = 24
+		local is_active_track = t_idx == props.active_track_idx
+		local row_items: { Node } = {}
+		for idx, st in visible_stages do
+			local stage = st
+			local ov = if active_slant and stage.slantOverrides then stage.slantOverrides[string.lower(active_slant.id)] else nil
+			local function is_sel(): boolean
+				return is_active_track and stage.id == props.selected_stage_id()
+			end
+			local models = stage_models(stage, ov)
+			local logo_icons: { Node } = {}
+			if #models > 0 then
+				for m_i = 1, math.min(3, #models) do
+					local slot = models[m_i]
+					local mark = model_mark_name(slot)
+					if mark then
+						table.insert(logo_icons, ds.AgentMark {
+							label = full_model_label(slot),
+							mark = mark,
+							seed = slot.harness or "",
+							size = 14,
+							bare = true,
+						})
+					end
+				end
+			end
+			if #logo_icons == 0 then
+				table.insert(logo_icons, ui.div { w = 6, h = 6, shrink = 0, rounded = "$radius.full", bg = "$text.tertiary" })
+			end
+			local mode_badge_text: string? = nil
+			if #models > 1 then
+				if stage.kind == "work" then
+					mode_badge_text = if stage.council then `{#models}× Together` else `{#models}× Parallel`
+				elseif stage.kind == "review" then
+					mode_badge_text = if stage.council then `Council · {#models}` else `{#models} Separate`
+				else
+					mode_badge_text = `{#models}×`
+				end
+			end
+
+			table.insert(row_items, ui.button {
+				id = `{props.prefix}-flow-node-{t_idx}-{stage.id}`,
+				w = card_w,
+				shrink = 0,
+				px = "$space.3",
+				py = "$space.2",
+				rounded = "$radius.md",
+				bg = function(): string
+					return if is_sel() then "$zeron.selected.bg" else "$surface.raised"
+				end,
+				border = 1,
+				border_color = function(): string
+					return if is_sel() then "$accent" else "$border"
+				end,
+				shadow = "$zeron.lift",
+				cursor = "pointer",
+				on_click = function()
+					props.on_select_stage(t_idx, stage.id)
+				end,
+				ui.row {
+					w_full = true,
+					items = "center",
+					gap = "$space.2",
+					ui.row { items = "center", gap = ui.raw(2, "tight model icon stack"), logo_icons },
+					ui.text { stage.name, grow = 1, min_w = 0, text_size = "$font.size.xs", weight = "$font.weight.semibold", color = "$text.primary", truncate = true },
+					if mode_badge_text
+						then ds.Badge { mode_badge_text, tone = "accent", size = "sm" }
+						else nil,
+				},
+			})
+			if idx < #visible_stages then
+				table.insert(row_items, flow_forward_connector(arrow_w, is_active_track))
+			end
+		end
+
+		local has_add_stage = is_active_track and props.on_add_stage ~= nil
+		if has_add_stage then
+			table.insert(row_items, ui.div { w = 14, shrink = 0 })
+			table.insert(row_items, ui.button {
+				id = `{props.prefix}-lens-add-stage`,
+				shrink = 0,
+				px = "$space.3",
+				py = "$space.2",
+				rounded = "$radius.md",
+				bg = "#00000000",
+				hover = { bg = "$hover" },
+				border = 1,
+				border_color = "$border",
+				cursor = "pointer",
+				on_click = props.on_add_stage,
+				ui.text { "+ Add stage", text_size = "$font.size.xs", color = "$text.secondary", wrap = false },
+			})
+		end
+
+		local edges = table.clone(compute_loop_edges(visible_stages))
+		table.sort(edges, function(a, b)
+			local sa, sb = a.from_idx - a.to_idx, b.from_idx - b.to_idx
+			if sa ~= sb then return sa < sb end
+			return a.to_idx < b.to_idx
+		end)
+
+		local loop_badges: { Node } = {}
+		for lane, edge in edges do
+			local src = visible_stages[edge.from_idx]
+			local dst = visible_stages[edge.to_idx]
+			local is_check = src.kind == "check"
+			local function is_focus(): boolean
+				return is_active_track and src.id == props.selected_stage_id()
+			end
+			local cx_from = (edge.from_idx - 1) * (card_w + arrow_w) + card_w / 2
+			local cx_to = (edge.to_idx - 1) * (card_w + arrow_w) + card_w / 2
+			local mid_x = (cx_from + cx_to) / 2
+			local rail_y = 18 + (lane - 1) * 26
+			table.insert(loop_badges, ui.button {
+				id = `{props.prefix}-flow-loop-{t_idx}-{src.id}`,
+				absolute = true,
+				left = math.max(4, math.floor(mid_x - 26)),
+				top = rail_y - 10,
+				w = 52,
+				h = 20,
+				items = "center",
+				justify = "center",
+				rounded = "$radius.full",
+				bg = "$popover.bg",
+				border = 1,
+				border_color = function(): string
+					return if is_focus() then "$accent" elseif is_check then "$zeron.tone.warning.ink" else "$accent"
+				end,
+				shadow = "$zeron.lift",
+				cursor = "pointer",
+				on_click = function()
+					open_loop_dialog(props.scope, props.pid, src, dst, edge.iters)
+				end,
+				ui.text {
+					`↻{edge.iters}×`,
+					text_size = "$font.size.xs",
+					weight = "$font.weight.semibold",
+					wrap = false,
+					color = function(): string
+						return if is_focus() then "$accent" elseif is_check then "$zeron.tone.warning.ink" else "$zeron.tone.accent.ink"
+					end,
+				},
+			})
+		end
+
+		local content_w = math.max(320, #visible_stages * card_w + math.max(0, #visible_stages - 1) * arrow_w + (if has_add_stage then 120 else 0))
+		widest_track = math.max(widest_track, content_w)
+		local rail_h = if #edges > 0 then (18 + #edges * 26) else 0
+		local dot_color = if is_active_track then "$accent" elseif t_idx == 2 then "$zeron.tone.info.ink" else "$zeron.tone.success.ink"
+
+		table.insert(track_rows, ui.column {
+			w_full = true,
+			gap = "$space.1",
+			if multi
+				then ui.row {
+					items = "center",
+					gap = "$space.1",
+					ui.div { w = 7, h = 7, rounded = "$radius.full", bg = dot_color },
+					ui.text { tr.name, text_size = "$font.size.xs", weight = "$font.weight.medium", color = if is_active_track then "$text.primary" else "$text.tertiary" },
+				}
+				else nil,
+			ui.div {
+				w = content_w,
+				ui.column {
+					w_full = true,
+					ui.row { items = "center", row_items },
+					if rail_h > 0
+						then ui.div {
+							relative = true,
+							w_full = true,
+							h = rail_h,
+							ui.canvas {
+								id = if t_idx == 1 then `{props.prefix}-lens-loop-arcs` else `{props.prefix}-lens-loop-arcs-{t_idx}`,
+								absolute = true,
+								left = 0,
+								right = 0,
+								top = 0,
+								bottom = 0,
+								pointer_events = "none",
+								draw = function(c, _w, _h)
+									for lane, edge in edges do
+										local src = visible_stages[edge.from_idx]
+										local x_from = (edge.from_idx - 1) * (card_w + arrow_w) + card_w / 2
+										local x_to = (edge.to_idx - 1) * (card_w + arrow_w) + card_w / 2
+										local mid_x = (x_from + x_to) / 2
+										local rail_y = 18 + (lane - 1) * 26
+										local r = math.min(9, math.abs(x_from - x_to) / 4)
+										local right_gap_x = math.min(x_from - r, mid_x + 30)
+										local left_gap_x = math.max(x_to + r, mid_x - 30)
+										local is_check = src.kind == "check"
+										local is_focus = is_active_track and src.id == props.selected_stage_id()
+										local stroke_col = if is_focus
+											then "$accent"
+											elseif is_check then "$zeron.tone.warning.ink"
+											elseif is_active_track then "$accent"
+											else "$border.strong"
+										local wash_col = if is_check then "$zeron.tone.warning.wash" else "$zeron.tone.accent.wash"
+										local path_right = ui.path()
+											:move(x_from, 1)
+											:line(x_from, rail_y - r)
+											:quad(x_from, rail_y, x_from - r, rail_y)
+											:line(right_gap_x, rail_y)
+										local path_left = ui.path()
+											:move(left_gap_x, rail_y)
+											:line(x_to + r, rail_y)
+											:quad(x_to, rail_y, x_to, rail_y - r)
+											:line(x_to, 5)
+										if is_focus or is_active_track then
+											c:stroke(path_right, wash_col, 4.5, { cap = "round", join = "round" })
+											c:stroke(path_left, wash_col, 4.5, { cap = "round", join = "round" })
+										end
+										c:stroke(path_right, stroke_col, if is_focus then 1.8 else 1.6, {
+											cap = "round",
+											join = "round",
+										})
+										c:stroke(path_left, stroke_col, if is_focus then 1.8 else 1.6, {
+											cap = "round",
+											join = "round",
+										})
+										c:circle(x_from, 1.5, 2.5, stroke_col)
+										local arrow = ui.path()
+											:move(x_to, 1)
+											:line(x_to - 3.5, 6.5)
+											:line(x_to + 3.5, 6.5)
+											:close()
+										c:fill(arrow, stroke_col)
+									end
+								end,
+							},
+							loop_badges,
+						}
+						else nil,
+				},
+			},
+		})
+	end
+
+	return ui.div {
+		w_full = true,
+		relative = true,
+		overflow = "hidden",
+		rounded = "$radius.lg",
+		bg = "$surface.base",
+		border = 1,
+		border_color = "$border",
+		ui.canvas {
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = 0,
+			bottom = 0,
+			pointer_events = "none",
+			draw = function(c, w, h)
+				local step = 18
+				local x = step
+				while x < w do
+					local y = step
+					while y < h do
+						c:circle(x, y, 0.9, "$border")
+						y += step
+					end
+					x += step
+				end
+			end,
+		},
+		ui.column {
+			w_full = true,
+			ui.div {
+				w_full = true,
+				relative = true,
+				ui.scroll_x {
+					id = `{props.prefix}-flow-scroll`,
+					ref = viewport,
+					offset = offset,
+					w_full = true,
+					wheel_across = true,
+					ui.column {
+						ref = content, shrink = 0,
+						w = function(): number
+							local pad = (ui.theme.get("space.3") :: number?) or 12
+							return math.max(viewport.width or 0, widest_track + 2 * pad)
+						end,
+						p = "$space.3", gap = "$space.2", track_rows,
+					},
+				},
+				Rail {
+					id = `{props.prefix}-flow-rail`,
+					horizontal = true,
+					offset = offset,
+					extent = function(): number return content.width or 0 end,
+					view = function(): number return viewport.width or 0 end,
+					hint = function(): boolean return true end,
+				},
+			},
+			if props.on_add_track and #tracks < 3
+				then ui.row {
+					w_full = true,
+					px = "$space.3",
+					pb = "$space.3",
+					items = "center",
+					justify = "start",
+					ds.Button {
+						id = `{props.prefix}-workflow-add-track`,
+						tone = "secondary",
+						size = "xs",
+						on_click = props.on_add_track,
+						ui.text { "+ Parallel track", text_size = "$font.size.xs" },
+					},
+				}
+				else nil,
+		},
+	}
+end
+
 local function PipelineLensBody(scope: Scope, pid: string?, stages: { SdlcStage }, slants: { SlantDef }, compact: boolean): Node
 	local prefix = if scope == "global" then "global" else "project"
 	local current_lens = active_lens:get()
@@ -1957,7 +2538,7 @@ local function PipelineLensBody(scope: Scope, pid: string?, stages: { SdlcStage 
 		end
 	end
 
-	local selected_id = lens_selected_stage:get()
+	local selected_id = if compact then lens_selected_stage:get() else lens_selected_stage:peek()
 	local selected_stage: SdlcStage? = find_stage(stages, selected_id) or stages[1]
 
 	-- Slant Lens pill bar
@@ -2124,7 +2705,7 @@ local function PipelineLensBody(scope: Scope, pid: string?, stages: { SdlcStage 
 					gap = "$space.1",
 					on_click = select_or_edit,
 					ui.text {
-						`{idx}. {stage.name}`,
+						stage.name,
 						text_size = "$font.size.xs",
 						weight = "$font.weight.semibold",
 						color = if is_skipped or not applies then "$text.tertiary" else "$text.primary",
@@ -2157,7 +2738,7 @@ local function PipelineLensBody(scope: Scope, pid: string?, stages: { SdlcStage 
 						tooltip = "Remove stage",
 						size = "sm",
 						tone = "quiet",
-						disabled = #stages <= 1,
+						disabled = #stages <= 1 or stage.id == "implementation",
 						on_click = function()
 							remove_stage(scope, pid, stage.id)
 						end,
@@ -2188,15 +2769,14 @@ local function PipelineLensBody(scope: Scope, pid: string?, stages: { SdlcStage 
 		ui.text { "+ Add SDLC step", text_size = "$font.size.xs" },
 	}
 
-	local spine = LensConnectedSpine {
-		prefix = prefix,
-		stages = stages,
-		card_nodes = cards,
-		add_button = add_stage_btn,
-		compact = compact,
-	}
-
-	if compact or not selected_stage then
+	if compact then
+		local spine = LensConnectedSpine {
+			prefix = prefix,
+			stages = stages,
+			card_nodes = cards,
+			add_button = add_stage_btn,
+			compact = compact,
+		}
 		return ui.column {
 			w_full = true,
 			gap = "$space.2",
@@ -2208,214 +2788,534 @@ local function PipelineLensBody(scope: Scope, pid: string?, stages: { SdlcStage 
 		}
 	end
 
-	local sel = selected_stage :: SdlcStage
-	local sel_ov = if active_slant and sel.slantOverrides then sel.slantOverrides[string.lower(active_slant.id)] else nil
-	local sel_models = if sel_ov and sel_ov.mode == "override" and sel_ov.models and #sel_ov.models > 0
-		then sel_ov.models
-		else sel.models
-	local sel_multi = if sel_ov and sel_ov.mode == "override" and sel_ov.council ~= nil
-		then sel_ov.council == true
-		else (sel.council == true or #(sel_models or {}) > 1)
-	local sel_loop = stage_loop_iters(sel)
+	-- Wide Pipeline layout: Horizontal Looped Flow Diagram + Single-Row Selected Stage Inspector
+	local wfs, viewing_wf, active_id, t_idx = viewing_workflow_and_track(scope, pid, stages, false)
+	local tracks: { tasks_store.WorkflowTrack } = if #(viewing_wf.tracks or {}) > 0
+		then clone_workflow_list({ viewing_wf })[1].tracks
+		else ({ { id = "track-a", name = "Track A · Verified", sdlcPipeline = stages } } :: { tasks_store.WorkflowTrack })
+	if viewing_wf.id == active_id and tracks[1] then
+		tracks[1].sdlcPipeline = stages
+	end
+	local active_track = tracks[t_idx] or tracks[1]
+	local track_stages = if type(active_track.sdlcPipeline) == "table" and #active_track.sdlcPipeline > 0
+		then active_track.sdlcPipeline
+		else stages
 
-	local function update_inspector_models(next_models: { ModelSlotConfig }, multi: boolean)
-		mutate_pipeline(scope, pid, function(list: { SdlcStage }): { SdlcStage }
-			for _, st in list do
-				if st.id == sel.id then
-					if active_slant then
-						local key = string.lower(active_slant.id)
-						local overrides: { [string]: SlantStageOverride } = st.slantOverrides or {}
-						st.slantOverrides = overrides
-						local cur_ov = overrides[key]
-						overrides[key] = {
-							mode = "override",
-							models = next_models,
-							council = multi,
-							commands = if cur_ov then cur_ov.commands else st.commands,
-							instructions = if cur_ov then cur_ov.instructions else nil,
+	local function add_parallel_track()
+		local next_wfs = clone_workflow_list(wfs)
+		for _, wf in next_wfs do
+			if wf.id == viewing_wf.id and #(wf.tracks or {}) < 3 then
+				local n = #(wf.tracks or {}) + 1
+				local letter = string.char(64 + n)
+				local lean: { SdlcStage } = {}
+				for _, st in stages do
+					if st.kind == "work" or st.kind == "check" then
+						table.insert(lean, clone_stages({ st })[1])
+					end
+				end
+				table.insert(wf.tracks, {
+					id = `track-{string.lower(letter)}`,
+					name = `Track {letter} · Alt chain`,
+					sdlcPipeline = if #lean > 0 then lean else clone_stages(stages),
+				})
+				active_track_index:set_key(prefix, n)
+				break
+			end
+		end
+		tasks_store.sync_workflows_to_engine(scope, pid, next_wfs, active_id)
+	end
+
+	local track_tabs: { Node } = {}
+	if #tracks > 1 then
+		for i, tr in tracks do
+			local idx = i
+			local is_cur = idx == t_idx
+			table.insert(track_tabs, ui.row {
+				items = "center",
+				gap = ui.raw(2, "track tab gap"),
+				ds.Button {
+					id = `{prefix}-lens-track-tab-{idx}`,
+					tone = if is_cur then "primary" else "secondary",
+					size = "xs",
+					on_click = function()
+						active_track_index:set_key(prefix, idx)
+					end,
+					ui.text { tr.name, text_size = "$font.size.xs" },
+				},
+				if idx > 1
+					then ds.IconButton {
+						id = `{prefix}-lens-track-remove-{idx}`,
+						icon = "close-thin",
+						label = `Remove {tr.name}`,
+						size = "sm",
+						tone = "quiet",
+						on_click = function()
+							local next_wfs = clone_workflow_list(wfs)
+							for _, wf in next_wfs do
+								if wf.id == viewing_wf.id and #wf.tracks > 1 then
+									table.remove(wf.tracks, idx)
+									break
+								end
+							end
+							active_track_index:set_key(prefix, 1)
+							tasks_store.sync_workflows_to_engine(scope, pid, next_wfs, active_id)
+						end,
+					}
+					else nil,
+			})
+		end
+	end
+
+	local OnIssueSelect = ui.component(function(props: {
+		root_id: string,
+		name: string,
+		value: string,
+		options: { { value: any, label: string } },
+		on_change: (string) -> (),
+	}): Node
+		local sel_val = ui.use_state(props.value :: any)
+		return ui.div {
+			id = props.root_id,
+			shrink = 0,
+			ds.Select {
+				name = props.name,
+				value = sel_val,
+				options = props.options,
+				size = "sm",
+				on_change = function(v: any)
+					if type(v) == "string" then
+						props.on_change(v)
+					end
+				end,
+			},
+		}
+	end)
+
+	local function build_inspector(sel_id: string): Node
+		local insp_stage = track_stages[1]
+		local insp_idx = 1
+		for i, st in track_stages do
+			if st.id == sel_id then
+				insp_stage = st
+				insp_idx = i
+				break
+			end
+		end
+
+		local insp_models = stage_models(insp_stage, nil)
+		local display_slots: { ModelSlotConfig } = if #insp_models > 0 then insp_models else { {} }
+		local loop_iters = stage_loop_iters(insp_stage)
+		local target_stage: SdlcStage? = nil
+		if loop_iters and insp_idx > 1 then
+			for j = insp_idx - 1, 1, -1 do
+				if if insp_stage.loopTarget then track_stages[j].id == insp_stage.loopTarget else track_stages[j].kind == "work" then
+					target_stage = track_stages[j]
+					break
+				end
+			end
+		end
+		local on_issue_val = if target_stage then target_stage.id else "none"
+		local on_issue_opts: { { value: any, label: string } } = {
+			{ value = "none", label = "Pause & report" },
+		}
+		for j = 1, insp_idx - 1 do
+			local cand = track_stages[j]
+			table.insert(on_issue_opts, { value = cand.id, label = `↻ Return to {cand.name}` })
+		end
+
+		local function pick_additional_model(existing: { ModelSlotConfig }): ModelSlotConfig
+			ensure_model_catalog()
+			local cat = catalog_now(false)
+			local used: { [string]: boolean } = {}
+			for _, m in existing do
+				if type(m.model) == "string" and m.model ~= "" then
+					used[m.model] = true
+				end
+			end
+			if cat and type(cat.models) == "table" then
+				for _, entry in cat.models do
+					local val = entry.value
+					if type(val) == "string" and val ~= "" and not used[val] then
+						local default_effort = if type(entry.effort) == "string" and entry.effort ~= ""
+							then entry.effort
+							elseif type(entry.efforts) == "table" and #entry.efforts > 0
+							then entry.efforts[math.ceil(#entry.efforts / 2)].value
+							else nil
+						return {
+							harness = entry.harness or resolve_harness(val),
+							model = val,
+							effort = default_effort,
 						}
-					else
-						st.models = next_models
-						st.council = multi
 					end
 				end
 			end
-			return list
-		end)
-	end
+			local def = catalog_default_model() or ""
+			return {
+				harness = resolve_harness(def),
+				model = def,
+			}
+		end
 
-	local inspector_pickers: { Node } = {}
-	local display_models = if #(sel_models or {}) > 0 then clone_slots(sel_models) else ({ {} } :: { ModelSlotConfig })
-	for i, slot in display_models do
-		local m_idx = i
-		table.insert(inspector_pickers, SlotPicker {
-			row_id = `{prefix}-lens-inspector-{sel.id}-{m_idx}`,
-			initial = slot,
-			on_change = function(cfg: ModelSlotConfig)
-				local next_list = clone_slots(display_models)
-				next_list[m_idx] = cfg
-				update_inspector_models(next_list, sel_multi or #next_list > 1)
-			end,
-			on_remove = if #display_models > 1
-				then function()
-					local next_list = clone_slots(display_models)
-					table.remove(next_list, m_idx)
-					update_inspector_models(next_list, #next_list > 1)
-				end
-				else nil,
-		})
-	end
-
-	local inspector = ui.div {
-		id = `{prefix}-lens-inspector`,
-		w = 320,
-		shrink = 0,
-		ds.Settings.Group {
-			ui.column {
+		local expand_key = `{prefix}:{t_idx}:{insp_stage.id}`
+		local models_row: Node
+		if insp_stage.kind == "check" then
+			local check_slot = display_slots[1]
+			local model_cell = SlotPicker {
+				row_id = `{prefix}-lens-table-model-{insp_stage.id}`,
+				initial = check_slot,
+				tone = "ghost",
+				unset_label = "Checks only",
+				on_change = function(cfg: ModelSlotConfig)
+					edit_stage_config(scope, pid, insp_stage.id, nil, function(config, _base)
+						config.models = if cfg.model and cfg.model ~= "" then { cfg } else {}
+					end)
+				end,
+			}
+			models_row = ui.row {
 				w_full = true,
-				p = "$space.4",
-				gap = "$space.3",
-				ui.row {
-					w_full = true,
-					items = "center",
-					justify = "between",
-					gap = "$space.2",
-					ui.column {
-						min_w = 0,
+				items = "center",
+				wrap = true,
+				gap = "$space.2",
+				ui.text { "Model:", text_size = "$font.size.xs", color = "$text.tertiary", wrap = false },
+				model_cell,
+			}
+		else
+			local slot_pickers: { Node } = {}
+			local extra_pickers: { Node } = {}
+			for m_i, slot_cfg in display_slots do
+				local m_idx = m_i
+				local picker = SlotPicker {
+					row_id = if m_idx == 1
+						then `{prefix}-lens-table-model-{insp_stage.id}`
+						else `{prefix}-lens-table-model-{insp_stage.id}-{m_idx}`,
+					initial = slot_cfg,
+					tone = "ghost",
+					w_full = m_idx > LENS_INLINE_MODEL_LIMIT,
+					unset_label = if insp_stage.kind == "review" then "Off" else "Default",
+					on_change = function(cfg: ModelSlotConfig)
+						edit_stage_config(scope, pid, insp_stage.id, nil, function(config, _base)
+							local next_models = clone_slots((config :: SdlcStage).models or {})
+							if m_idx == 1 and #next_models == 0 and (not cfg.model or cfg.model == "") then
+								config.models = {}
+								return
+							end
+							while #next_models < m_idx do
+								table.insert(next_models, pick_additional_model(next_models))
+							end
+							if cfg.model and cfg.model ~= "" then
+								next_models[m_idx] = cfg
+							elseif #next_models > 1 then
+								table.remove(next_models, m_idx)
+							else
+								next_models = {}
+							end
+							config.models = next_models
+						end)
+					end,
+					on_remove = if #insp_models > 1
+						then function()
+							edit_stage_config(scope, pid, insp_stage.id, nil, function(config, _base)
+								local next_models = clone_slots((config :: SdlcStage).models or {})
+								if m_idx <= #next_models and #next_models > 1 then
+									table.remove(next_models, m_idx)
+									config.models = next_models
+								end
+							end)
+						end
+						else nil,
+				}
+				if m_idx <= LENS_INLINE_MODEL_LIMIT then
+					table.insert(slot_pickers, picker)
+				else
+					table.insert(extra_pickers, picker)
+				end
+			end
+			if #extra_pickers > 0 then
+				table.insert(slot_pickers, LensExtraModelsPopover {
+					button_id = `{prefix}-lens-more-models-{insp_stage.id}`,
+					panel_id = `{prefix}-lens-extra-models-{insp_stage.id}`,
+					expand_key = expand_key,
+					extra_count = #extra_pickers,
+					rows = function() return extra_pickers end,
+				})
+			end
+			table.insert(slot_pickers, ds.Button {
+				id = `{prefix}-lens-add-model-{insp_stage.id}`,
+				tone = "ghost",
+				size = "xs",
+				on_click = function()
+					if #insp_models >= LENS_INLINE_MODEL_LIMIT then
+						lens_extra_popup_key:set(expand_key)
+					end
+					edit_stage_config(scope, pid, insp_stage.id, nil, function(config, _base)
+						local next_models = clone_slots((config :: SdlcStage).models or {})
+						if #next_models == 0 then
+							table.insert(next_models, pick_additional_model(next_models))
+						end
+						table.insert(next_models, pick_additional_model(next_models))
+						config.models = next_models
+					end)
+				end,
+				ui.text { "+ Model", text_size = "$font.size.xs", color = "$text.secondary", wrap = false },
+			})
+
+			local inline_mode: Node? = nil
+			if #insp_models >= 2 then
+				local is_council = insp_stage.council == true
+				if insp_stage.kind == "work" then
+					inline_mode = ui.row {
+						shrink = 0,
+						items = "center",
 						gap = "$space.1",
-						ui.text { sel.name, text_size = "$font.size.sm", weight = "$font.weight.semibold", truncate = true },
-						ui.text {
-							if active_slant then `Slant: {active_slant.name}` else "Default pipeline stage",
-							text_size = "$font.size.xs",
-							color = "$text.secondary",
+						ui.text { "·", text_size = "$font.size.xs", color = "$text.tertiary", wrap = false },
+						ds.Button {
+							id = `{prefix}-lens-mode-parallel-{insp_stage.id}`,
+							tone = if not is_council then "primary" else "ghost",
+							size = "xs",
+							tooltip = `Run {#insp_models} isolated attempts through CI Gate & Review`,
+							on_click = function()
+								edit_stage_config(scope, pid, insp_stage.id, nil, function(config, _base)
+									config.council = false
+								end)
+							end,
+							ui.text { "Parallel", text_size = "$font.size.xs", wrap = false },
 						},
+						ds.Button {
+							id = `{prefix}-lens-mode-together-{insp_stage.id}`,
+							tone = if is_council then "primary" else "ghost",
+							size = "xs",
+							tooltip = `{#insp_models} models collaborate on one attempt`,
+							on_click = function()
+								edit_stage_config(scope, pid, insp_stage.id, nil, function(config, _base)
+									config.council = true
+								end)
+							end,
+							ui.text { "Together", text_size = "$font.size.xs", wrap = false },
+						},
+					}
+				else
+					local cur_quorum = insp_stage.quorum or "unanimous"
+					inline_mode = ui.row {
+						shrink = 0,
+						items = "center",
+						gap = "$space.1",
+						ui.text { "·", text_size = "$font.size.xs", color = "$text.tertiary", wrap = false },
+						ds.Button {
+							id = `{prefix}-lens-mode-separate-{insp_stage.id}`,
+							tone = if not is_council then "primary" else "ghost",
+							size = "xs",
+							tooltip = `Each of the {#insp_models} reviewers evaluates independently`,
+							on_click = function()
+								edit_stage_config(scope, pid, insp_stage.id, nil, function(config, _base)
+									config.council = false
+								end)
+							end,
+							ui.text { "Separate", text_size = "$font.size.xs", wrap = false },
+						},
+						ds.Button {
+							id = `{prefix}-lens-mode-council-{insp_stage.id}`,
+							tone = if is_council then "primary" else "ghost",
+							size = "xs",
+							tooltip = "Reviewers deliberate into one combined verdict",
+							on_click = function()
+								edit_stage_config(scope, pid, insp_stage.id, nil, function(config, _base)
+									config.council = true
+								end)
+							end,
+							ui.text { "Council", text_size = "$font.size.xs", wrap = false },
+						},
+						if is_council
+							then OnIssueSelect {
+								root_id = `{prefix}-lens-quorum-{insp_stage.id}`,
+								name = `Quorum for {insp_stage.name}`,
+								value = cur_quorum,
+								options = {
+									{ value = "majority", label = "Majority" },
+									{ value = "unanimous", label = "Unanimous" },
+									{ value = "anyApprove", label = "Any approval" },
+								},
+								on_change = function(v: string)
+									edit_stage_config(scope, pid, insp_stage.id, nil, function(config, _base)
+										config.quorum = v
+									end)
+								end,
+							}
+							else nil,
+					}
+				end
+			end
+
+			models_row = ui.row {
+				w_full = true,
+				items = "center",
+				wrap = true,
+				gap = "$space.2",
+				ui.text { "Models:", text_size = "$font.size.xs", color = "$text.tertiary", wrap = false },
+				slot_pickers,
+				inline_mode,
+			}
+		end
+
+		return ui.column {
+			id = `{prefix}-lens-stage-{insp_stage.id}`,
+			w_full = true,
+			px = "$space.3",
+			py = "$space.2",
+			gap = "$space.2",
+			ui.row {
+				w_full = true,
+				items = "center",
+				justify = "between",
+				wrap = true,
+				gap = "$space.2",
+				ui.row {
+					grow = 1,
+					min_w = 0,
+					items = "center",
+					wrap = true,
+					gap = "$space.2",
+					ui.text { insp_stage.name, text_size = "$font.size.xs", weight = "$font.weight.semibold", color = "$text.primary", wrap = false },
+					ui.row {
+						shrink = 0,
+						items = "center",
+						gap = "$space.1",
+						ui.text { "On issue:", text_size = "$font.size.xs", color = "$text.tertiary", wrap = false },
+						if insp_idx > 1 and insp_stage.id ~= "implementation"
+							then OnIssueSelect {
+								root_id = `{prefix}-lens-on-issue-{insp_stage.id}`,
+								name = `On issue for {insp_stage.name}`,
+								value = on_issue_val,
+								options = on_issue_opts,
+								on_change = function(v: string)
+									mutate_pipeline(scope, pid, function(list)
+										local stage = find_stage(list, insp_stage.id)
+										if stage then
+											if v == "none" then
+												stage.loopTarget = nil
+												stage.maxIterations = 0
+											else
+												stage.loopTarget = v
+												stage.maxIterations = if stage.maxIterations and stage.maxIterations > 0
+													then stage.maxIterations
+													elseif stage.kind == "check" then 2
+													elseif stage.kind == "review" then 3
+													else 1
+											end
+										end
+										return list
+									end)
+								end,
+							}
+							else ui.text { "Pause & report", text_size = "$font.size.xs", color = "$text.secondary", wrap = false },
 					},
+					ui.row {
+						shrink = 0,
+						items = "center",
+						gap = "$space.1",
+						ui.text { "Retries:", text_size = "$font.size.xs", color = "$text.tertiary", wrap = false },
+						if insp_stage.id ~= "implementation" and insp_idx > 1
+							then ds.Button {
+								id = `{prefix}-lens-table-loop-{insp_stage.id}`,
+								tone = if loop_iters then "secondary" else "ghost",
+								size = "xs",
+								on_click = function()
+									open_loop_dialog(scope, pid, insp_stage, target_stage or track_stages[1], loop_iters or 2)
+								end,
+								ui.text { if loop_iters then `↻ {loop_iters}×` else "—", text_size = "$font.size.xs", color = if loop_iters then "$accent" else "$text.tertiary", wrap = false },
+							}
+							else ui.text { "—", text_size = "$font.size.xs", color = "$text.tertiary", wrap = false },
+					},
+				},
+				ui.row {
+					shrink = 0,
+					items = "center",
+					gap = "$space.1",
 					ds.Button {
-						tone = "ghost",
+						tone = "secondary",
 						size = "xs",
 						on_click = function()
-							open_cell_dialog(scope, pid, sel, active_slant)
+							open_cell_dialog(scope, pid, insp_stage, nil)
 						end,
-						ui.text { "Edit details", text_size = "$font.size.xs" },
+						ui.text { "Details", text_size = "$font.size.xs" },
 					},
-				},
-				ds.Settings.Rule(),
-				if sel.kind == "check"
-					then ui.column {
-						w_full = true,
-						gap = "$space.2",
-						ui.text { "CI check commands", text_size = "$font.size.xs", color = "$text.secondary" },
-						ui.text {
-							format_stage_summary(sel, sel_ov),
-							text_size = "$font.size.xs",
-							color = "$text.primary",
-							wrap = true,
-						},
-						ds.Button {
-							tone = "secondary",
-							size = "xs",
-							on_click = function()
-								open_cell_dialog(scope, pid, sel, active_slant)
-							end,
-							ui.text { "Edit check commands", text_size = "$font.size.xs" },
-						},
-					}
-					else ui.column {
-						w_full = true,
-						gap = "$space.2",
-						ui.text {
-							if sel.kind == "review" then "Reviewer models" else "Assigned models",
-							text_size = "$font.size.xs",
-							color = "$text.secondary",
-						},
-						ui.column { w_full = true, gap = "$space.1", inspector_pickers },
-						ds.Button {
-							id = `{prefix}-lens-inspector-add-model`,
-							tone = "secondary",
-							size = "xs",
-							w_full = true,
-							on_click = function()
-								local next_list = clone_slots(display_models)
-								table.insert(next_list, {})
-								update_inspector_models(next_list, true)
-							end,
-							ui.text { "+ Add model", text_size = "$font.size.xs" },
-						},
+					ds.IconButton {
+						id = `{prefix}-lens-stage-remove-{insp_stage.id}`,
+						icon = "close-thin",
+						label = `Remove {insp_stage.name}`,
+						size = "sm",
+						tone = "quiet",
+						disabled = #track_stages <= 1 or insp_stage.id == "implementation",
+						on_click = function()
+							remove_stage(scope, pid, insp_stage.id)
+						end,
 					},
-				if sel_loop
-					then ui.row {
-						w_full = true,
-						items = "center",
-						justify = "between",
-						pt = "$space.1",
-						ui.text { "Max loop retries", text_size = "$font.size.xs", color = "$text.secondary" },
-						ui.row {
-							items = "center",
-							gap = "$space.1",
-							ds.Button {
-								tone = "secondary",
-								size = "xs",
-								disabled = sel_loop <= 1,
-								on_click = function()
-									mutate_pipeline(scope, pid, function(list: { SdlcStage }): { SdlcStage }
-										for _, st in list do
-											if st.id == sel.id then
-												st.maxIterations = math.max(1, (sel_loop :: number) - 1)
-											end
-										end
-										return list
-									end)
-								end,
-								ui.text { "−", text_size = "$font.size.xs" },
-							},
-							ds.Badge { `↻ {sel_loop}`, tone = "accent", size = "sm" },
-							ds.Button {
-								tone = "secondary",
-								size = "xs",
-								on_click = function()
-									mutate_pipeline(scope, pid, function(list: { SdlcStage }): { SdlcStage }
-										for _, st in list do
-											if st.id == sel.id then
-												st.maxIterations = (sel_loop :: number) + 1
-											end
-										end
-										return list
-									end)
-								end,
-								ui.text { "+", text_size = "$font.size.xs" },
-							},
-						},
-					}
-					else nil,
-				ds.Settings.Rule(),
-				ds.Button {
-					id = `{prefix}-lens-inspector-remove-stage`,
-					tone = "danger",
-					size = "xs",
-					w_full = true,
-					disabled = #stages <= 1,
-					on_click = function()
-						remove_stage(scope, pid, sel.id)
-					end,
-					ui.text { "Remove stage", text_size = "$font.size.xs" },
 				},
 			},
-		},
-	}
+			models_row,
+		}
+	end
 
 	return ui.column {
 		w_full = true,
 		gap = "$space.3",
-		ui.scroll_x {
-			w_full = true,
-			ui.row(pills),
+		HorizontalFlowDiagram {
+			prefix = prefix,
+			scope = scope,
+			pid = pid,
+			tracks = tracks,
+			active_track_idx = t_idx,
+			active_slant = nil,
+			selected_stage_id = function(): string
+				local cur = lens_selected_stage:get()
+				for _, st in track_stages do
+					if st.id == cur then
+						return cur
+					end
+				end
+				return track_stages[1].id
+			end,
+			on_select_stage = function(chosen_track_idx, stage_id)
+				if (active_track_index:peek()[prefix] or 1) ~= chosen_track_idx then
+					active_track_index:set_key(prefix, chosen_track_idx)
+				end
+				lens_selected_stage:set(stage_id)
+			end,
+			on_add_stage = function()
+				open_add_stage_dialog(scope, pid, #track_stages + 1, nil)
+			end,
+			on_add_track = add_parallel_track,
 		},
-		ui.row {
+		ui.div {
+			id = `{prefix}-lens-stage-table`,
 			w_full = true,
-			items = "start",
-			gap = "$space.3",
-			ui.div { grow = 1, min_w = 0, spine },
-			inspector,
+			ds.Settings.Group {
+				ui.column {
+					w_full = true,
+					if #track_tabs > 0
+						then ui.column {
+							w_full = true,
+							ui.row { w_full = true, px = "$space.3", py = "$space.2", items = "center", gap = "$space.1", wrap = true, track_tabs },
+							ds.Settings.Rule(),
+						}
+						else nil,
+					ui.div {
+						w_full = true,
+						min_h = ui.raw(44, "inspector min height"),
+						ui.presence(function(): string
+							local sel = lens_selected_stage:get()
+							local st = find_stage(track_stages, sel) or track_stages[1]
+							local ms = stage_models(st, nil)
+							local ids: { string } = {}
+							for _, m in ms do
+								table.insert(ids, `{m.harness or ""}/{m.model or ""}`)
+							end
+							return `{t_idx}:{st.id}:{table.concat(ids, ",")}:{tostring(st.council == true)}:{st.quorum or "unanimous"}:{st.loopTarget or ""}:{tostring(st.maxIterations or 0)}`
+						end, function(_key: string): Node
+							return build_inspector(lens_selected_stage:peek())
+						end, { w_full = true }),
+					},
+				},
+			},
 		},
 	}
 end
@@ -2423,6 +3323,26 @@ end
 -- ---------------------------------------------------------------------------
 -- Completion Gate & Rules Footer (native ds.Settings.Group in wide mode)
 -- ---------------------------------------------------------------------------
+local function AutoQueueRow(scope: Scope, pid: string?): Node
+	local prefix = if scope == "global" then "global" else "project"
+	return ds.Settings.Group {
+		ui.row {
+			id = `{prefix}-task-auto-queue`,
+			w_full = true,
+			p = "$space.3",
+			ds.Checkbox {
+				value = function(): boolean
+					return read_bool_pref(scope, pid, "queue_without_approval", true)
+				end,
+				on_change = function(on: boolean)
+					write_entry_key(scope, pid, "queue_without_approval", on)
+				end,
+				label = ui.t("shell.workspace.queue_without_approval"),
+			},
+		},
+	}
+end
+
 local function CompletionRulesFooter(scope: Scope, pid: string?, rules_project_id: string?, compact: boolean): Node
 	local prefix = if scope == "global" then "global" else "project"
 	return ui.column {
@@ -2430,21 +3350,7 @@ local function CompletionRulesFooter(scope: Scope, pid: string?, rules_project_i
 		w_full = true,
 		gap = "$space.3",
 		completion_rules.View(rules_project_id, compact),
-		ds.Settings.Group {
-			ui.row {
-				id = `{prefix}-task-auto-queue`,
-				w_full = true, p = "$space.3",
-				ds.Checkbox {
-					value = function(): boolean
-						return read_bool_pref(scope, pid, "queue_without_approval", true)
-					end,
-					on_change = function(on: boolean)
-						write_entry_key(scope, pid, "queue_without_approval", on)
-					end,
-					label = ui.t("shell.workspace.queue_without_approval"),
-				},
-			},
-		},
+		if compact then AutoQueueRow(scope, pid) else nil,
 		if scope == "project" and pid and rules_project_id then ui.row {
 			w_full = true,
 			justify = "end",
@@ -2460,12 +3366,307 @@ end
 
 local matrix_open = ui.state("project_sdlc_matrix_open", false)
 local matrix_project = ui.state("project_sdlc_matrix_project", nil :: { id: string, name: string, rules_project_id: string }?)
-local project_matrix_mode = ui.state("project_sdlc_matrix_mode", "matrix" :: "matrix" | "lens")
 
 function M.open_matrix(id: string, name: string, rules_project_id: string)
 	matrix_project:set({ id = id, name = name, rules_project_id = rules_project_id })
-	project_matrix_mode:set("matrix")
 	matrix_open:set(true)
+end
+
+local function WorkflowLibraryBar(scope: Scope, pid: string?, base_stages: { SdlcStage }): Node
+	local prefix = if scope == "global" then "global" else "project"
+	local wfs, viewing_wf, active_id = viewing_workflow_and_track(scope, pid, base_stages, true)
+	local pills: { Node } = {}
+	for _, wf_item in wfs do
+		local wf = wf_item
+		local is_viewing = wf.id == viewing_wf.id
+		table.insert(pills, ds.Button {
+			id = `{prefix}-workflow-{wf.id}`,
+			tone = if is_viewing then "primary" else "secondary",
+			size = "xs",
+			on_click = function()
+				active_workflow_view:set_key(prefix, wf.id)
+				active_track_index:set_key(prefix, 1)
+			end,
+			ui.text { wf.name, text_size = "$font.size.xs" },
+		})
+	end
+
+	local function add_workflow()
+		local next_wfs = clone_workflow_list(wfs)
+		local idx = #next_wfs + 1
+		local new_id = `wf-custom-{os.time()}-{idx}`
+		table.insert(next_wfs, {
+			id = new_id,
+			name = `Custom Workflow {idx}`,
+			tracks = {
+				{ id = "track-a", name = "Track A · Custom", sdlcPipeline = clone_stages(base_stages) },
+			},
+		})
+		active_workflow_view:set_key(prefix, new_id)
+		active_track_index:set_key(prefix, 1)
+		tasks_store.sync_workflows_to_engine(scope, pid, next_wfs, active_id)
+	end
+
+	local function duplicate_workflow()
+		local next_wfs = clone_workflow_list(wfs)
+		local idx = #next_wfs + 1
+		local new_id = `wf-copy-{os.time()}-{idx}`
+		local cloned_tracks: { tasks_store.WorkflowTrack } = {}
+		for _, tr in (viewing_wf.tracks or {}) do
+			table.insert(cloned_tracks, {
+				id = tr.id,
+				name = tr.name,
+				sdlcPipeline = clone_stages(tr.sdlcPipeline or base_stages),
+			})
+		end
+		if #cloned_tracks == 0 then
+			cloned_tracks = {
+				{ id = "track-a", name = "Track A · Copy", sdlcPipeline = clone_stages(base_stages) },
+			}
+		end
+		table.insert(next_wfs, {
+			id = new_id,
+			name = `{viewing_wf.name} Copy`,
+			tracks = cloned_tracks,
+		})
+		active_workflow_view:set_key(prefix, new_id)
+		active_track_index:set_key(prefix, 1)
+		tasks_store.sync_workflows_to_engine(scope, pid, next_wfs, active_id)
+	end
+
+	return ui.column {
+		w_full = true,
+		gap = "$space.2",
+		ui.text { "Stage presets", text_size = "$font.size.sm", color = "$text.primary", weight = "$font.weight.semibold" },
+		ui.row {
+			id = `{prefix}-workflow-library`,
+			w_full = true,
+			items = "center",
+			justify = "between",
+			wrap = true,
+			gap = "$space.2",
+			ui.scroll_x {
+				grow = 1,
+				min_w = 0,
+				ui.row {
+					items = "center",
+					gap = "$space.1",
+					pills,
+					ds.Button {
+						id = `{prefix}-workflow-add`,
+						tone = "ghost",
+						size = "xs",
+						on_click = add_workflow,
+						ui.text { "+ New workflow", text_size = "$font.size.xs", color = "$text.secondary" },
+					},
+				},
+			},
+			ds.Button {
+				id = `{prefix}-workflow-duplicate`,
+				tone = "secondary",
+				size = "xs",
+				shrink = 0,
+				on_click = duplicate_workflow,
+				ui.row {
+					items = "center",
+					gap = "$space.1",
+					ds.Icon { name = "copy", size = 12 },
+					ui.text { "Duplicate", text_size = "$font.size.xs" },
+				},
+			},
+		},
+	}
+end
+
+local SlantWorkflowSelect = ui.component(function(props: {
+	root_id: string,
+	name: string,
+	current_wf_id: string,
+	workflows: { tasks_store.WorkflowPreset },
+	on_change: (string) -> (),
+}): Node
+	local wf_val = ui.use_state(props.current_wf_id)
+	if wf_val:peek() ~= props.current_wf_id then
+		wf_val:set(props.current_wf_id)
+	end
+	local opts: { { value: any, label: string } } = {}
+	for _, wf in props.workflows do
+		table.insert(opts, { value = wf.id, label = wf.name })
+	end
+	return ui.div {
+		id = props.root_id,
+		w = 180,
+		shrink = 0,
+		ds.Select {
+			name = props.name,
+			value = wf_val,
+			options = opts,
+			size = "sm",
+			w_full = true,
+			on_change = function(v: any)
+				if type(v) == "string" then
+					props.on_change(v)
+				end
+			end,
+		},
+	}
+end)
+
+local function SlantsRoutingSection(scope: Scope, pid: string?, base_stages: { SdlcStage }, slants: { SlantDef }): Node
+	local prefix = if scope == "global" then "global" else "project"
+	local wfs, _, active_id = viewing_workflow_and_track(scope, pid, base_stages, false)
+
+	local function set_default_workflow(wf_id: string)
+		local next_wfs = clone_workflow_list(wfs)
+		for _, wf in next_wfs do
+			if wf.id == wf_id and #(wf.tracks or {}) > 0 and #(wf.tracks[1].sdlcPipeline or {}) > 0 then
+				write_entry_key(scope, pid, "sdlc_pipeline", clone_stages(wf.tracks[1].sdlcPipeline :: { SdlcStage }))
+				break
+			end
+		end
+		tasks_store.sync_workflows_to_engine(scope, pid, next_wfs, wf_id)
+	end
+
+	local rows: { Node } = {
+		ui.row {
+			id = `{prefix}-slant-row-default`,
+			w_full = true,
+			px = "$space.3",
+			py = "$space.2",
+			items = "center",
+			gap = "$space.2",
+			ui.div { grow = 1, basis = 0, min_w = 72, ui.text { "Default", text_size = "$font.size.xs", weight = "$font.weight.medium", color = "$text.primary", truncate = true } },
+			ui.div { grow = 2, basis = 0, min_w = 0, ui.text { "Fallback for general tasks", text_size = "$font.size.xs", color = "$text.secondary", truncate = true } },
+			ui.div {
+				w = 180,
+				shrink = 0,
+				SlantWorkflowSelect {
+					root_id = `{prefix}-slant-workflow-default`,
+					name = "Default slant workflow",
+					current_wf_id = active_id,
+					workflows = wfs,
+					on_change = set_default_workflow,
+				},
+			},
+			ui.div { w = 64, shrink = 0 },
+		},
+	}
+
+	for _, sl in slants do
+		local slant = sl
+		table.insert(rows, ds.Settings.Rule())
+		table.insert(rows, ui.row {
+			id = `{prefix}-slant-row-{slant.id}`,
+			w_full = true,
+			px = "$space.3",
+			py = "$space.2",
+			items = "center",
+			gap = "$space.2",
+			ui.div { grow = 1, basis = 0, min_w = 72, ui.text { slant.name, text_size = "$font.size.xs", weight = "$font.weight.medium", color = "$text.primary", truncate = true } },
+			ui.div {
+				grow = 2,
+				basis = 0,
+				min_w = 0,
+				ui.text {
+					if slant.instructions and slant.instructions ~= "" then slant.instructions else "No guidance set",
+					text_size = "$font.size.xs",
+					color = if slant.instructions and slant.instructions ~= "" then "$text.secondary" else "$text.tertiary",
+					truncate = true,
+				},
+			},
+			ui.div {
+				w = 180,
+				shrink = 0,
+				SlantWorkflowSelect {
+					root_id = `{prefix}-slant-workflow-{slant.id}`,
+					name = `{slant.name} workflow`,
+					current_wf_id = slant.workflowId or active_id,
+					workflows = wfs,
+					on_change = function(wf_id: string)
+						mutate_slants(scope, pid, function(list: { any }): { any }
+							for _, item in list do
+								if item.id == slant.id then
+									item.workflowId = wf_id
+								end
+							end
+							return list
+						end)
+					end,
+				},
+			},
+			ui.row {
+				w = 64,
+				shrink = 0,
+				justify = "end",
+				items = "center",
+				gap = "$space.1",
+				ds.IconButton {
+					id = `{prefix}-slant-edit-{slant.id}`,
+					icon = "pen",
+					label = `Edit {slant.name} guidance`,
+					size = "sm",
+					tone = "quiet",
+					on_click = function()
+						open_slant_note(scope, pid, slant)
+					end,
+				},
+				ds.IconButton {
+					id = `{prefix}-lens-slant-remove-{slant.id}`,
+					icon = "trash-bin-minimalistic",
+					label = `Remove {slant.name}`,
+					size = "sm",
+					tone = "quiet",
+					on_click = function()
+						remove_slant(scope, pid, slant.id)
+					end,
+				},
+			},
+		})
+	end
+
+	return ui.column {
+		id = `{prefix}-slants-section`,
+		w_full = true,
+		gap = "$space.2",
+		ui.row {
+			w_full = true,
+			items = "center",
+			justify = "between",
+			gap = "$space.2",
+			ui.text { "Slants", text_size = "$font.size.sm", color = "$text.primary", weight = "$font.weight.semibold" },
+			ds.Button {
+				id = `{prefix}-lens-add-slant`,
+				tone = "secondary",
+				size = "xs",
+				on_click = function()
+					open_add_slant_dialog(scope, pid)
+				end,
+				ui.text { "+ Add slant", text_size = "$font.size.xs" },
+			},
+		},
+		ui.div {
+			id = `{prefix}-slants-table`,
+			w_full = true,
+			ds.Settings.Group {
+				ui.column {
+					w_full = true,
+					ui.row {
+						w_full = true,
+						px = "$space.3",
+						py = "$space.2",
+						items = "center",
+						gap = "$space.2",
+						ui.div { grow = 1, basis = 0, min_w = 72, ui.text { "Slant", text_size = "$font.size.xs", weight = "$font.weight.medium", color = "$text.tertiary" } },
+						ui.div { grow = 2, basis = 0, min_w = 0, ui.text { "Guidance", text_size = "$font.size.xs", weight = "$font.weight.medium", color = "$text.tertiary" } },
+						ui.text { "Workflow", w = 180, shrink = 0, text_size = "$font.size.xs", weight = "$font.weight.medium", color = "$text.tertiary" },
+						ui.div { w = 64, shrink = 0 },
+					},
+					ds.Settings.Rule(),
+					table.unpack(rows),
+				},
+			},
+		},
+	}
 end
 
 function M.MatrixView(props: {
@@ -2474,70 +3675,69 @@ function M.MatrixView(props: {
 	rules_project_id: string?,
 	project_name: string?,
 	on_back: (() -> ())?,
+	before_stages: { Node }?,
+	queue_controls: Node?,
+	review_controls: Node?,
+	stages_heading: Node?,
 }): Node
 	ensure_model_catalog()
 	local scope = props.scope
 	local pid = props.project_id
 	local rules_pid = props.rules_project_id or (if scope == "project" then pid else nil)
 	local prefix = if scope == "global" then "global" else "project"
-	local mode = if scope == "global" then matrix_mode else project_matrix_mode
 
 	return ui.column {
 		id = `{prefix}-sdlc-matrix-root`,
 		w_full = true,
 		gap = "$space.4",
-		ui.row {
-			id = `{prefix}-sdlc-mode-toggle`,
-			w_full = true,
-			items = "center",
-			justify = "between",
-			wrap = true,
-			gap = "$space.2",
-			ui.column {
-				min_w = 0,
-				gap = "$space.1",
-				ui.text { "Pipeline", text_size = "$font.size.md", weight = "$font.weight.semibold" },
-				ui.text {
-					function() return if mode:get() == "matrix" then "Drag a stage by its grip. Connect a loop by dragging its circle to an earlier stage." else "Select a slant to see its stages in order and edit models or loop limits." end,
-					text_size = "$font.size.xs",
-					color = "$text.secondary",
-					wrap = true,
-				},
-			},
-			ds.Segmented {
-				id = `{prefix}-sdlc-mode-segmented`,
-				value = mode,
-				label = "SDLC view mode",
-				options = {
-					{ value = "lens", label = "Pipeline Lens" },
-					{ value = "matrix", label = "Matrix" },
-				},
-			},
-		},
+		ui.text { "Planning", heading = 2, weight = "$font.weight.semibold" },
 		IntakeStrip(scope, pid, false),
+		ui.text { "Queue", heading = 2, weight = "$font.weight.semibold" },
+		AutoQueueRow(scope, pid),
+		props.queue_controls,
+		props.before_stages,
+		ui.div {
+			id = `{prefix}-sdlc-mode-toggle`, w_full = true,
+			props.stages_heading or ui.text { "Stages", heading = 2, weight = "$font.weight.semibold" },
+		},
+		ui.presence(function(): string
+			local stages = M.effective_pipeline(scope, pid, true)
+			local wfs, viewing_wf, active_id, t_idx = viewing_workflow_and_track(scope, pid, stages, true)
+			return `{viewing_wf.id}:{active_id}:{t_idx}:{#wfs}:{#(viewing_wf.tracks or {})}`
+		end, function(): Node
+			local stages = M.effective_pipeline(scope, pid, false)
+			return WorkflowLibraryBar(scope, pid, stages)
+		end, { w_full = true }),
 		ui.presence(function(): string
 			local stages = M.effective_pipeline(scope, pid, true)
 			local slants = M.effective_slants(scope, pid, true)
-			local parts = { mode:get(), active_lens:get(), lens_selected_stage:get(), tostring(#stages), tostring(#slants), catalog_default_model() or "" }
+			local wfs, viewing_wf, active_id, t_idx = viewing_workflow_and_track(scope, pid, stages, true)
+			local parts = { viewing_wf.id, active_id, tostring(t_idx), tostring(#wfs), tostring(#(viewing_wf.tracks or {})), tostring(#stages), tostring(#slants), catalog_default_model() or "" }
 			for _, st in stages do
-				table.insert(parts, `{st.id}:{st.name}:{st.kind}:{tostring(st.maxIterations)}:{tostring(st.loopTarget)}:{tostring(st.skipByDefault)}:{table.concat(stage_model_labels(st, nil), ",")}:{#(st.onlySlants or {})}`)
-				for k, ov in (st.slantOverrides or {}) do
-					table.insert(parts, `{k}={ov.mode}:{table.concat(stage_model_labels(st, ov), ",")}`)
+				table.insert(parts, `{st.id}:{st.name}:{st.kind}:{tostring(st.council == true)}:{st.quorum or "unanimous"}:{tostring(st.maxIterations)}:{tostring(st.loopTarget)}:{tostring(st.skipByDefault)}:{table.concat(stage_model_labels(st, nil), ",")}`)
+			end
+			for _, tr in (viewing_wf.tracks or {}) do
+				for _, st in (tr.sdlcPipeline or {}) do
+					table.insert(parts, `wf:{tr.id}:{st.id}:{tostring(st.council == true)}:{st.quorum or "unanimous"}:{tostring(st.maxIterations)}:{tostring(st.loopTarget)}:{tostring(st.skipByDefault)}:{table.concat(stage_model_labels(st, nil), ",")}`)
 				end
 			end
 			for _, sl in slants do
-				table.insert(parts, `sl:{sl.id}:{sl.name}:{sl.instructions or ""}`)
+				table.insert(parts, `sl:{sl.id}:{sl.name}:{sl.instructions or ""}:{sl.workflowId or ""}`)
 			end
 			return table.concat(parts, "|")
 		end, function(): Node
 			local stages = M.effective_pipeline(scope, pid, false)
 			local slants = M.effective_slants(scope, pid, false)
-			if mode:peek() == "lens" then
-				return PipelineLensBody(scope, pid, stages, slants, false)
-			end
-			return MatrixTable { scope = scope, pid = pid, stages = stages, slants = slants }
+			return ui.column {
+				w_full = true,
+				gap = "$space.4",
+				PipelineLensBody(scope, pid, stages, slants, false),
+				SlantsRoutingSection(scope, pid, stages, slants),
+			}
 		end, { w_full = true }),
+		ui.text { "Review", heading = 2, weight = "$font.weight.semibold" },
 		CompletionRulesFooter(scope, pid, rules_pid, false),
+		props.review_controls,
 	}
 end
 
@@ -2605,7 +3805,7 @@ function M.Dialogs(): Node
 				return if project then project.name else "SDLC Matrix"
 			end,
 			body = "Project SDLC & Models",
-			width = 1080,
+			width = 760,
 			close_in_header = true,
 			build = function(): Node
 				local project = matrix_project:peek()
@@ -2682,7 +3882,7 @@ function M.Dialogs(): Node
 				on_click = save_cell_dialog,
 			},
 			header_action = function()
-				if cell_quick_edit:peek() then return nil end
+				if cell_quick_edit:peek() or cell_stage_id:peek() == "implementation" then return nil end
 				return ds.Checkbox {
 					label = "Skip stage",
 					value = function() return cell_mode:get() == "skip" end,
@@ -2871,7 +4071,7 @@ function M.Dialogs(): Node
 						max_rows = 8,
 						w_full = true,
 					},
-					if is_edit
+					if is_edit and stage_edit_id:peek() ~= "implementation"
 						then ds.Button {
 							id = "sdlc-stage-delete",
 							tone = "danger",
@@ -2902,7 +4102,7 @@ function M.Dialogs(): Node
 					w_full = true,
 					gap = "$space.3",
 					ui.text {
-						"Slants start with the default pipeline. Choose models or skip stages in the Matrix.",
+						"Define when to use this slant and which workflow it maps to.",
 						text_size = "$font.size.xs",
 						color = "$text.tertiary",
 						wrap = true,

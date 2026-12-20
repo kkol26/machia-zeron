@@ -1,0 +1,163 @@
+use "../../apps/zgx/fonts/Geist.ttf"
+use "../../apps/zgx/fonts/Geist-SemiBold.ttf"
+import "./theme.elyx" as theme
+import "../../apps/zgx/ui/assets/icons/ui/machia-logo.svg" as svgmachialogo
+import "../../apps/zgx/ui/assets/icons/ui/split-columns.svg" as svgsplitcolumns
+import "../../apps/zgx/ui/assets/icons/ui/arrow-left.svg" as svgarrowleft
+import "../../apps/zgx/ui/assets/icons/ui/arrow-right.svg" as svgarrowright
+import "../../apps/zgx/ui/assets/icons/ui/search.svg" as svgsearch
+import "../../apps/zgx/ui/assets/icons/ui/minus.svg" as svgminus
+import "../../apps/zgx/ui/assets/icons/ui/copy.svg" as svgcopy
+import "../../apps/zgx/ui/assets/icons/ui/close-thin.svg" as svgclosethin
+import "../../apps/zgx/ui/assets/icons/ui/home.svg" as svghome
+import "../../apps/zgx/ui/assets/icons/ui/magic-stick.svg" as svgmagicstick
+import "../../apps/zgx/ui/assets/icons/ui/folder.svg" as svgfolder
+import "../../apps/zgx/ui/assets/icons/ui/calendar.svg" as svgcalendar
+import "../../apps/zgx/ui/assets/icons/ui/palette.svg" as svgpalette
+import "../../apps/zgx/ui/assets/icons/ui/alt-arrow-down.svg" as svgaltarrowdown
+import "../../apps/zgx/ui/assets/icons/ui/pen-new-square.svg" as svgpennewsquare
+import "../../apps/zgx/ui/assets/icons/ui/filter.svg" as svgfilter
+import "../../apps/zgx/ui/assets/icons/ui/plus.svg" as svgplus
+import "../../apps/zgx/ui/assets/icons/ui/checklist.svg" as svgchecklist
+import "../../apps/zgx/ui/assets/icons/ui/settings.svg" as svgsettings
+import "../../apps/zgx/ui/assets/icons/ui/more-horizontal.svg" as svgmorehorizontal
+import "../../apps/zgx/ui/assets/icons/ui/donut-bitten.svg" as svgdonutbitten
+import "../../apps/zgx/ui/assets/icons/ui/leaf.svg" as svgleaf
+import "../../apps/zgx/ui/assets/icons/ui/laptop.svg" as svglaptop
+import "../../apps/zgx/ui/assets/icons/ui/gauge.svg" as svggauge
+import "../../apps/zgx/ui/assets/icons/ui/chevrons-up-down.svg" as svgchevronsupdown
+import "../../apps/zgx/ui/assets/icons/ui/upload-minimalistic.svg" as svguploadminimalistic
+import "../../apps/zgx/ui/assets/icons/ui/list.svg" as svglist
+import "../../apps/zgx/ui/assets/icons/ui/terminal.svg" as svgterminal
+import "../../apps/zgx/ui/assets/icons/ui/expand-arrows.svg" as svgexpandarrows
+import "../../apps/zgx/ui/assets/icons/ui/cursor.svg" as svgcursor
+import "../../apps/zgx/ui/assets/icons/ui/microphone.svg" as svgmicrophone
+import "../../apps/zgx/ui/assets/icons/ui/arrow-up.svg" as svgarrowup
+import "../../apps/zgx/ui/assets/icons/ui/access-full.svg" as svgaccessfull
+import "../../apps/zgx/ui/assets/icons/ui/status-working.svg" as svgstatusworking
+
+export titleBar = frame {
+  left: 0px, top: 0px, width: 1600px, height: 42px, fill: theme.colors.window,
+  children: [glyph1, glyph2, glyph3, glyph4, glyph5, glyph6, glyph7, glyph8, surface9],
+  glyph1 = asset {left: 14px, top: 13px, width: 16px, height: 16px, contents: svgmachialogo, fill: theme.colors.muted},
+  glyph2 = asset {left: 46px, top: 13px, width: 16px, height: 16px, contents: svgsplitcolumns, fill: theme.colors.muted},
+  glyph3 = asset {left: 79px, top: 13px, width: 16px, height: 16px, contents: svgarrowleft, fill: theme.colors.faint},
+  glyph4 = asset {left: 104px, top: 13px, width: 16px, height: 16px, contents: svgarrowright, fill: theme.colors.muted},
+  glyph5 = asset {left: 136px, top: 13px, width: 16px, height: 16px, contents: svgsearch, fill: theme.colors.muted},
+  glyph6 = asset {left: 1477px, top: 11px, width: 16px, height: 16px, contents: svgminus, fill: theme.colors.ink},
+  glyph7 = asset {left: 1523px, top: 11px, width: 16px, height: 16px, contents: svgcopy, fill: theme.colors.ink},
+  glyph8 = asset {left: 1569px, top: 11px, width: 16px, height: 16px, contents: svgclosethin, fill: theme.colors.ink},
+  surface9 = frame {left: 0px, top: 37px, width: 1600px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px}
+}
+
+export navigation = frame {
+  left: 0px, top: 900px, width: 339px, height: 805px, fill: theme.colors.sidebar,
+  children: [glyph10, label11, glyph12, label13, glyph14, label15, glyph16, label17, glyph18, label19, surface20, glyph21, label22, glyph23, glyph24, label25, glyph26, label27, glyph28, label29, glyph30, label31, glyph32, glyph33, surface34, label35, label36, glyph37, glyph38, glyph39, glyph40, surface41, surface42, surface43, glyph44, label45, label46, surface47, glyph48, label49, label50, surface51, glyph52, label53, label54, surface55, glyph56, label57, label58, surface59, glyph60, label61, label62, surface63, label64, glyph65, glyph66, glyph67],
+  glyph10 = asset {left: 17px, top: 15px, width: 16px, height: 16px, contents: svghome, fill: theme.colors.muted},
+  label11 = text {left: 41px, top: 14px, contents: "Home", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph12 = asset {left: 17px, top: 47px, width: 16px, height: 16px, contents: svgmagicstick, fill: theme.colors.muted},
+  label13 = text {left: 41px, top: 46px, contents: "Assistant", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph14 = asset {left: 17px, top: 79px, width: 16px, height: 16px, contents: svgfolder, fill: theme.colors.muted},
+  label15 = text {left: 41px, top: 78px, contents: "Library", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph16 = asset {left: 17px, top: 111px, width: 16px, height: 16px, contents: svgcalendar, fill: theme.colors.muted},
+  label17 = text {left: 41px, top: 110px, contents: "Automations", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph18 = asset {left: 17px, top: 143px, width: 16px, height: 16px, contents: svgpalette, fill: theme.colors.muted},
+  label19 = text {left: 41px, top: 142px, contents: "Customizations", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  surface20 = frame {left: 9px, top: 172px, width: 322px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph21 = asset {left: 12px, top: 196px, width: 12px, height: 12px, contents: svgaltarrowdown, fill: theme.colors.muted},
+  label22 = text {left: 28px, top: 193px, contents: "Chats", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph23 = asset {left: 313px, top: 193px, width: 14px, height: 14px, contents: svgpennewsquare, fill: theme.colors.muted},
+  glyph24 = asset {left: 287px, top: 193px, width: 14px, height: 14px, contents: svgfilter, fill: theme.colors.muted},
+  label25 = text {left: 16px, top: 218px, contents: "No non-project chats", font-size: 11, font-family: "Geist", font-style: "Regular", fill: theme.colors.faint},
+  glyph26 = asset {left: 12px, top: 249px, width: 12px, height: 12px, contents: svgaltarrowdown, fill: theme.colors.muted},
+  label27 = text {left: 28px, top: 246px, contents: "Bots", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph28 = asset {left: 313px, top: 246px, width: 14px, height: 14px, contents: svgplus, fill: theme.colors.muted},
+  label29 = text {left: 16px, top: 271px, contents: "No bots are configured in this workspace.", font-size: 11, font-family: "Geist", font-style: "Regular", fill: theme.colors.faint},
+  glyph30 = asset {left: 12px, top: 302px, width: 12px, height: 12px, contents: svgaltarrowdown, fill: theme.colors.muted},
+  label31 = text {left: 28px, top: 299px, contents: "Projects", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph32 = asset {left: 313px, top: 299px, width: 14px, height: 14px, contents: svgplus, fill: theme.colors.muted},
+  glyph33 = asset {left: 287px, top: 299px, width: 14px, height: 14px, contents: svgfolder, fill: theme.colors.muted},
+  surface34 = frame {left: 14px, top: 334px, width: 18px, height: 18px, fill: theme.colors.project, corner-radius: 4px},
+  label35 = text {left: 18px, top: 335px, contents: "M", font-size: 11, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label36 = text {left: 38px, top: 335px, contents: "Machia Zeron", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph37 = asset {left: 239px, top: 336px, width: 14px, height: 14px, contents: svgpennewsquare, fill: theme.colors.muted},
+  glyph38 = asset {left: 261px, top: 336px, width: 14px, height: 14px, contents: svgchecklist, fill: theme.colors.muted},
+  glyph39 = asset {left: 283px, top: 336px, width: 14px, height: 14px, contents: svgsettings, fill: theme.colors.muted},
+  glyph40 = asset {left: 305px, top: 336px, width: 14px, height: 14px, contents: svgmorehorizontal, fill: theme.colors.muted},
+  surface41 = frame {left: 8px, top: 361px, width: 323px, height: 30px, fill: theme.colors.control, corner-radius: 8px},
+  surface42 = frame {left: 22px, top: 367px, width: 1px, height: 136px, fill: theme.colors.hairline, corner-radius: 0px},
+  surface43 = frame {left: 23px, top: 376px, width: 9px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph44 = asset {left: 36px, top: 369px, width: 15px, height: 15px, contents: svgdonutbitten, fill: theme.colors.muted},
+  label45 = text {left: 59px, top: 368px, contents: "Project Orchestrator", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label46 = text {left: 307px, top: 369px, contents: "2w", font-size: 11, font-family: "Geist", font-style: "Regular", fill: theme.colors.faint},
+  surface47 = frame {left: 23px, top: 408px, width: 9px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph48 = asset {left: 36px, top: 401px, width: 15px, height: 15px, contents: svgdonutbitten, fill: theme.colors.muted},
+  label49 = text {left: 59px, top: 400px, contents: "Workspace Testing Plan", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  label50 = text {left: 307px, top: 401px, contents: "2w", font-size: 11, font-family: "Geist", font-style: "Regular", fill: theme.colors.faint},
+  surface51 = frame {left: 23px, top: 440px, width: 9px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph52 = asset {left: 36px, top: 433px, width: 15px, height: 15px, contents: svgleaf, fill: theme.colors.muted},
+  label53 = text {left: 59px, top: 432px, contents: "Review the Task Board", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  label54 = text {left: 307px, top: 433px, contents: "2w", font-size: 11, font-family: "Geist", font-style: "Regular", fill: theme.colors.faint},
+  surface55 = frame {left: 23px, top: 472px, width: 9px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph56 = asset {left: 36px, top: 465px, width: 15px, height: 15px, contents: svgdonutbitten, fill: theme.colors.muted},
+  label57 = text {left: 59px, top: 464px, contents: "Project Setup Attempt", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  label58 = text {left: 307px, top: 465px, contents: "2w", font-size: 11, font-family: "Geist", font-style: "Regular", fill: theme.colors.faint},
+  surface59 = frame {left: 23px, top: 504px, width: 9px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph60 = asset {left: 36px, top: 497px, width: 15px, height: 15px, contents: svgdonutbitten, fill: theme.colors.muted},
+  label61 = text {left: 59px, top: 496px, contents: "Project Files Overview", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  label62 = text {left: 307px, top: 497px, contents: "2w", font-size: 11, font-family: "Geist", font-style: "Regular", fill: theme.colors.faint},
+  surface63 = frame {left: 13px, top: 771px, width: 20px, height: 20px, fill: theme.colors.accent, corner-radius: 10px},
+  label64 = text {left: 38px, top: 773px, contents: "Local", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph65 = asset {left: 244px, top: 774px, width: 16px, height: 16px, contents: svglaptop, fill: theme.colors.muted},
+  glyph66 = asset {left: 276px, top: 774px, width: 16px, height: 16px, contents: svggauge, fill: theme.colors.muted},
+  glyph67 = asset {left: 308px, top: 774px, width: 16px, height: 16px, contents: svgsettings, fill: theme.colors.muted}
+}
+
+export threadBar = frame {
+  left: 0px, top: 1800px, width: 1247px, height: 41px, fill: theme.colors.bar,
+  children: [surface68, label69, label70, glyph71, label72, glyph73, label74, glyph75, glyph76, glyph77, glyph78, glyph79, glyph80, glyph81, glyph82, glyph83, glyph84, surface85],
+  surface68 = frame {left: 9px, top: 12px, width: 18px, height: 18px, fill: theme.colors.project, corner-radius: 4px},
+  label69 = text {left: 13px, top: 13px, contents: "M", font-size: 11, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label70 = text {left: 34px, top: 13px, contents: "Machia Zeron", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph71 = asset {left: 145px, top: 14px, width: 14px, height: 14px, contents: svgchevronsupdown, fill: theme.colors.muted},
+  label72 = text {left: 164px, top: 8px, contents: "/", font-size: 19, font-family: "Geist", font-style: "Regular", fill: theme.colors.faint},
+  glyph73 = asset {left: 179px, top: 13px, width: 16px, height: 16px, contents: svgdonutbitten, fill: theme.colors.muted},
+  label74 = text {left: 202px, top: 13px, contents: "Project Orchestrator", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph75 = asset {left: 330px, top: 14px, width: 14px, height: 14px, contents: svgchevronsupdown, fill: theme.colors.muted},
+  glyph76 = asset {left: 1004px, top: 14px, width: 15px, height: 15px, contents: svgmorehorizontal, fill: theme.colors.muted},
+  glyph77 = asset {left: 1031px, top: 14px, width: 15px, height: 15px, contents: svgfolder, fill: #f8c443},
+  glyph78 = asset {left: 1058px, top: 14px, width: 15px, height: 15px, contents: svgaltarrowdown, fill: theme.colors.muted},
+  glyph79 = asset {left: 1085px, top: 14px, width: 15px, height: 15px, contents: svguploadminimalistic, fill: theme.colors.muted},
+  glyph80 = asset {left: 1112px, top: 14px, width: 15px, height: 15px, contents: svglist, fill: theme.colors.muted},
+  glyph81 = asset {left: 1139px, top: 14px, width: 15px, height: 15px, contents: svgterminal, fill: theme.colors.muted},
+  glyph82 = asset {left: 1166px, top: 14px, width: 15px, height: 15px, contents: svgsplitcolumns, fill: theme.colors.muted},
+  glyph83 = asset {left: 1193px, top: 14px, width: 15px, height: 15px, contents: svgaltarrowdown, fill: theme.colors.muted},
+  glyph84 = asset {left: 1220px, top: 14px, width: 15px, height: 15px, contents: svgexpandarrows, fill: theme.colors.muted},
+  surface85 = frame {left: 0px, top: 40px, width: 1247px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px}
+}
+
+export composerBar = frame {
+  left: 0px, top: 2700px, width: 736px, height: 154px, fill: theme.colors.workspace,
+  children: [surface86, surface87, surface88, label89, surface90, glyph91, glyph92, glyph93, glyph94, surface95, glyph96, glyph97, label98, glyph99, label100, glyph101, label102, glyph103],
+  surface86 = frame {left: 0px, top: 0px, width: 736px, height: 120px, fill: theme.colors.hairline, corner-radius: 26px},
+  surface87 = frame {left: 1px, top: 1px, width: 734px, height: 118px, fill: theme.colors.composer, corner-radius: 25px},
+  surface88 = frame {left: 17px, top: 17px, width: 2px, height: 22px, fill: theme.colors.accent, corner-radius: 1px},
+  label89 = text {left: 19px, top: 19px, contents: "Ask anything, @ to mention…", font-size: 14, font-family: "Geist", font-style: "Regular", fill: theme.colors.faint},
+  surface90 = frame {left: 12px, top: 80px, width: 28px, height: 28px, fill: theme.colors.row, corner-radius: 14px},
+  glyph91 = asset {left: 18px, top: 86px, width: 16px, height: 16px, contents: svgplus, fill: theme.colors.ink},
+  glyph92 = asset {left: 51px, top: 86px, width: 16px, height: 16px, contents: svgpennewsquare, fill: theme.colors.muted},
+  glyph93 = asset {left: 83px, top: 86px, width: 16px, height: 16px, contents: svgcursor, fill: theme.colors.muted},
+  glyph94 = asset {left: 667px, top: 86px, width: 16px, height: 16px, contents: svgmicrophone, fill: theme.colors.muted},
+  surface95 = frame {left: 696px, top: 80px, width: 28px, height: 28px, fill: theme.colors.disabled, corner-radius: 14px},
+  glyph96 = asset {left: 702px, top: 86px, width: 16px, height: 16px, contents: svgarrowup, fill: theme.colors.control},
+  glyph97 = asset {left: 15px, top: 133px, width: 14px, height: 14px, contents: svgaccessfull, fill: theme.colors.muted},
+  label98 = text {left: 35px, top: 131px, contents: "Full access", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph99 = asset {left: 112px, top: 133px, width: 13px, height: 13px, contents: svgfolder, fill: theme.colors.muted},
+  label100 = text {left: 131px, top: 131px, contents: "This device   ›   Machia Zeron   ›   No ref", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph101 = asset {left: 541px, top: 133px, width: 14px, height: 14px, contents: svgdonutbitten, fill: theme.colors.muted},
+  label102 = text {left: 560px, top: 131px, contents: "GPT-6-Luna   Medium", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph103 = asset {left: 701px, top: 133px, width: 14px, height: 14px, contents: svgstatusworking, fill: theme.colors.muted}
+}
+
+
+

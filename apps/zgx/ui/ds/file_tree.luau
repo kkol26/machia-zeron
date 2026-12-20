@@ -2112,7 +2112,7 @@ local function component(props: Props): Node
 				py = 0,
 				text_size = "$font.size.md",
 				rounded = "$radius.sm",
-				bg = "$surface.sunken",
+				bg = "$surface.base",
 				border = 1,
 				border_color = function(): string
 					return if rename_error:get() ~= "" then "$danger" else "$focus.ring"

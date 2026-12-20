@@ -310,7 +310,7 @@ function M.tokens(p: Palette): ({ [string]: any }?, { Fix })
 		background = tint,
 		["glass.tint"] = tint,
 		["popover.bg"] = pick(M.mix(raised, card, 0.25), card),
-		["surface.sunken"] = pick(a(M.mix(shell, BLACK, 0.45), 0.76), a(text, 0.05)),
+		["surface.sunken"] = pick(a(text, 0.02), a(text, 0.05)),
 		["surface.base"] = pick(a(text, 0.03), a(card, 0.4)),
 		["surface.raised"] = pick(a(text, 0.06), a(card, 0.78)),
 		["surface.overlay"] = pick(a(menu, 0.88), a(card, 0.9)),

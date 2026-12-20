@@ -1152,6 +1152,7 @@ fn map_shim_frame(frame: &Value, interrupted: bool) -> Vec<AgentEvent> {
             }
         }
         "usage" => vec![AgentEvent::Usage {
+            cached_input_tokens: None,
             input_tokens: frame.get("input").and_then(Value::as_u64).unwrap_or(0),
             output_tokens: frame.get("output").and_then(Value::as_u64).unwrap_or(0),
         }],

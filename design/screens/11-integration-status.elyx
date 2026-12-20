@@ -1,0 +1,53 @@
+use "../../apps/zgx/fonts/Geist.ttf"
+use "../../apps/zgx/fonts/Geist-SemiBold.ttf"
+import "./theme.elyx" as theme
+import "../../apps/zgx/ui/assets/icons/ui/git-commit.svg" as svggitcommit
+import "../../apps/zgx/ui/assets/icons/ui/clock-circle.svg" as svgclockcircle
+import "../../apps/zgx/ui/assets/icons/ui/check-circle.svg" as svgcheckcircle
+import "../../apps/zgx/ui/assets/icons/ui/info-circle.svg" as svginfocircle
+
+export pending = frame {
+  left: 0px, top: 0px, width: 404px, height: 118px, fill: theme.colors.card,
+  children: [label1, surface2, label3, glyph4, label5, glyph6, label7],
+  label1 = text {left: 15px, top: 14px, contents: "Expose task revision", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  surface2 = frame {left: 300px, top: 12px, width: 67.6px, height: 23px, fill: #383046, corner-radius: 5px},
+  label3 = text {left: 309px, top: 16px, contents: "Selected", font-size: 11, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.selected},
+  glyph4 = asset {left: 15px, top: 50px, width: 16px, height: 16px, contents: svggitcommit, fill: theme.colors.muted},
+  label5 = text {left: 38px, top: 49px, contents: "Candidate 2   ·   83bd104", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph6 = asset {left: 15px, top: 81px, width: 16px, height: 16px, contents: svgclockcircle, fill: theme.colors.waiting},
+  label7 = text {left: 38px, top: 80px, contents: "Waiting for integration on main", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.waiting}
+}
+
+export closed = frame {
+  left: 0px, top: 480px, width: 404px, height: 118px, fill: theme.colors.card,
+  children: [label8, surface9, label10, glyph11, label12, glyph13, label14],
+  label8 = text {left: 15px, top: 14px, contents: "Expose task revision", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  surface9 = frame {left: 300px, top: 12px, width: 73.80000000000001px, height: 23px, fill: theme.colors.control, corner-radius: 5px},
+  label10 = text {left: 309px, top: 16px, contents: "Completed", font-size: 11, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.muted},
+  glyph11 = asset {left: 15px, top: 50px, width: 16px, height: 16px, contents: svggitcommit, fill: theme.colors.muted},
+  label12 = text {left: 38px, top: 49px, contents: "Candidate 2   ·   83bd104", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph13 = asset {left: 15px, top: 81px, width: 16px, height: 16px, contents: svgclockcircle, fill: theme.colors.waiting},
+  label14 = text {left: 38px, top: 80px, contents: "main unchanged · B is still waiting", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.waiting}
+}
+
+export integrated = frame {
+  left: 0px, top: 960px, width: 404px, height: 118px, fill: theme.colors.card,
+  children: [label15, surface16, label17, glyph18, label19, glyph20, label21],
+  label15 = text {left: 15px, top: 14px, contents: "Expose task revision", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  surface16 = frame {left: 300px, top: 12px, width: 80px, height: 23px, fill: #223732, corner-radius: 5px},
+  label17 = text {left: 309px, top: 16px, contents: "Integrated", font-size: 11, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.success},
+  glyph18 = asset {left: 15px, top: 50px, width: 16px, height: 16px, contents: svggitcommit, fill: theme.colors.muted},
+  label19 = text {left: 38px, top: 49px, contents: "Candidate 2   ·   83bd104", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph20 = asset {left: 15px, top: 81px, width: 16px, height: 16px, contents: svgcheckcircle, fill: theme.colors.success},
+  label21 = text {left: 38px, top: 80px, contents: "Verified on main · B can start", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.success}
+}
+
+export legacy = frame {
+  left: 0px, top: 1440px, width: 404px, height: 86px, fill: theme.colors.card,
+  children: [label22, surface23, label24, glyph25, label26],
+  label22 = text {left: 15px, top: 14px, contents: "Expose task revision", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  surface23 = frame {left: 300px, top: 12px, width: 73.80000000000001px, height: 23px, fill: theme.colors.control, corner-radius: 5px},
+  label24 = text {left: 309px, top: 16px, contents: "Completed", font-size: 11, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.muted},
+  glyph25 = asset {left: 15px, top: 52px, width: 16px, height: 16px, contents: svginfocircle, fill: theme.colors.muted},
+  label26 = text {left: 38px, top: 51px, contents: "Earlier record · No revision evidence", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted}
+}

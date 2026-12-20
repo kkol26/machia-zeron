@@ -206,6 +206,27 @@ return ui.component(function(props: Props): Node
 		local id = if m then m.harness else string.match(shown_id() or "", "^([^/]+)/")
 		return if id then agents:get()[id] else nil
 	end
+	local function agent_has_efforts(): boolean
+		local agent = chosen_agent()
+		if not agent then
+			return false
+		end
+		for _, m in read(props.models) :: { Model } do
+			if m.harness == agent.id and m.efforts and #m.efforts > 0 then
+				return true
+			end
+		end
+		return false
+	end
+	local function unlisted_model(): boolean
+		if current() ~= nil or shown_id() == nil then
+			return false
+		end
+		if props.loading and (props.loading :: () -> boolean)() then
+			return false
+		end
+		return #(read(props.models) :: { Model }) > 0
+	end
 	-- The level a model starts on.
 	local function own_effort(m: Model): string?
 		if not m.efforts or #m.efforts == 0 then
@@ -213,14 +234,25 @@ return ui.component(function(props: Props): Node
 		end
 		return m.effort or m.efforts[math.ceil(#m.efforts / 2)].value
 	end
-	-- The effort shown: the one chosen, else the shown model's own.
+	-- The effort shown: the one chosen (when valid for the model), else the shown model's own.
 	local function shown_effort(): string?
 		local e = props.effort:get()
-		if e == nil then
-			local m = current()
-			return if m then own_effort(m) else nil
+		local m = current()
+		if m then
+			if not m.efforts or #m.efforts == 0 then
+				return nil
+			end
+			if e ~= nil and e ~= "" then
+				local lower = string.lower(e)
+				for _, l in m.efforts do
+					if l.value == e or string.lower(l.value) == lower then
+						return l.value
+					end
+				end
+			end
+			return own_effort(m)
 		end
-		return e
+		return if e ~= nil and e ~= "" then e else nil
 	end
 	-- What the dropdown and the slider show, followed from the above. A pick
 	-- reaches `model` and `effort` by `on_choose` and `on_change`, so the
@@ -833,6 +865,30 @@ return ui.component(function(props: Props): Node
 				},
 			}
 		),
+		ui.show(
+			unlisted_model,
+			ui.div {
+				w_full = true,
+				px = "$space.2",
+				py = "$space.1",
+				rounded = "$radius.md",
+				bg = "$zeron.tone.warning.wash",
+				border = 1,
+				border_color = "$zeron.tone.warning.edge",
+				ui.text {
+					function(): string
+						local agent = chosen_agent()
+						if agent then
+							return `Not in the active {agent.label} catalog — update the {agent.label} CLI to see newer models and reasoning levels.`
+						end
+						return "Not in the active catalog — update your CLI to see newer models."
+					end,
+					text_size = "$font.size.xs",
+					color = "$zeron.tone.warning.ink",
+					wrap = true,
+				},
+			}
+		),
 	}
 	local switch_row = fast_row()
 	if switch_row then
@@ -867,12 +923,22 @@ return ui.component(function(props: Props): Node
 		mark = true,
 		detail = function(): string
 			local e = shown_effort()
+			if not e or e == "" then
+				if current() == nil and shown_id() ~= nil and agent_has_efforts() then
+					return "Default"
+				end
+				return ""
+			end
 			for _, l in levels() do
 				if l.value == e then
 					return l.label
 				end
 			end
-			return ""
+			local lower = string.lower(e)
+			if lower == "xhigh" or lower == "extended" then
+				return "Extra high"
+			end
+			return string.upper(string.sub(e, 1, 1)) .. string.sub(e, 2)
 		end,
 		trail = usage_ring(),
 		-- (Another chat's model and effort, shown as it's moved to: at once.)
@@ -993,6 +1059,9 @@ return ui.component(function(props: Props): Node
 			table.unpack(foot),
 		},
 		extra_when = function(): boolean
+			if unlisted_model() then
+				return true
+			end
 			local m = current()
 			return m ~= nil
 				and ((m.efforts ~= nil and #m.efforts > 0) or (m.fast == true and fast ~= nil) or #ordered(m) > 0 or has_account_row())

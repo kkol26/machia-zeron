@@ -39,13 +39,15 @@ local ContextMenu = require("@ds/context_menu")
 local Menu = require("@ds/menu")
 local SidebarHeader = require("@ds/sidebar_header")
 local FadeText = require("@ds/fade_text")
-local TabStrip = require("@ds/tab_strip")
 local activity = require("@app/screens/shell/activity")
 local project_tools = require("@app/screens/shell/project_tools")
 local scheduled = require("@app/screens/shell/scheduled")
 local bots = require("@app/screens/shell/bots")
 local tasks_store = require("@account/tasks")
 local usage_popover = require("@app/screens/shell/usage_popover")
+local cloud = require("@account/cloud")
+local where = require("@app/screens/chat/where")
+local add_remote_device = require("@app/screens/shell/add_remote_device")
 local assistant = require("@app/screens/shell/assistant")
 local home_dashboard = require("@app/screens/shell/home_dashboard")
 
@@ -1986,7 +1988,7 @@ local workspace_automation_groups = ui.computed(function(): { AutomationChatGrou
 	return out
 end)
 
-local function workspace_chat_row(get_chat: () -> sessions.Chat): Node
+local function workspace_chat_row(get_chat: () -> sessions.Chat, show_project: boolean?): Node
 	local function cur(): any
 		local c = get_chat()
 		return {
@@ -2006,6 +2008,47 @@ local function workspace_chat_row(get_chat: () -> sessions.Chat): Node
 	local function id(): string
 		return get_chat().id
 	end
+	local trail: Node? = nil
+	if show_project then
+		local function project_id(): string
+			local pid = get_chat().project
+			if pid and pid ~= "" and project_of(pid) then
+				return pid
+			end
+			return ""
+		end
+		trail = ui.show(function(): boolean
+			return project_id() ~= ""
+		end, ui.presence(project_id, function(pid: string): Node
+			if pid == "" then
+				return ui.div {}
+			end
+			local function project_name(): string
+				local p = project_of(pid)
+				return if p then p.name else ""
+			end
+			return ui.div {
+				shrink = 0,
+				tooltip = project_name(),
+				ds.Tile {
+					label = project_name,
+					hue = function(): string?
+						return route.hue(pid)
+					end,
+					src = function(): string?
+						local l = route.look(pid)
+						return if l then l.src else nil
+					end,
+					emoji = function(): string?
+						local l = route.look(pid)
+						return if l then l.emoji else nil
+					end,
+					project = pid,
+					size = 16,
+				},
+			}
+		end))
+	end
 	return ds_session_row.Row {
 		cur = cur,
 		compact = function(): boolean
@@ -2020,6 +2063,7 @@ local function workspace_chat_row(get_chat: () -> sessions.Chat): Node
 		selected = function(): boolean
 			return shared.selected:get() == id()
 		end,
+		trail = trail,
 		on_click = function()
 			if view.destination:peek() ~= "home" then
 				view.destination:set("home")
@@ -2505,7 +2549,7 @@ local function workspace_home_navigation(): Node
 							end), function(_c: sessions.Chat, _j: number, row: State<sessions.Chat>): Node
 								return workspace_chat_row(function(): sessions.Chat
 									return row:get()
-								end)
+								end, true)
 							end, {
 								key = function(c: sessions.Chat): string
 									return c.id
@@ -2525,7 +2569,7 @@ local function workspace_home_navigation(): Node
 				ui.each(workspace_regular_chats, function(_c: sessions.Chat, _i: number, row: State<sessions.Chat>): Node
 					return workspace_chat_row(function(): sessions.Chat
 						return row:get()
-					end)
+					end, true)
 				end, {
 					key = function(c: sessions.Chat): string
 						return c.id
@@ -2577,11 +2621,11 @@ local function workspace_home_navigation(): Node
 			chats_body,
 			section_heading("bots", "shell.workspace.bots", sections.bots, bot_add),
 			bots_body,
-			section_heading("projects", "shell.workspace.projects", sections.projects, ui.row {
+			section_heading("projects", "shell.workspace.projects", sections.projects, if view.zeron_projects_switch then ui.row {
 				gap = "$space.1",
 				project_view_switch(),
 				project_add,
-			}),
+			} else project_add),
 			projects_body,
 		},
 		ui.column {
@@ -2885,354 +2929,134 @@ local function git_view(): Node
 	end, { w_full = true, grow = 1, min_h = 0 })
 end
 
-local PROJECT_TOOLS: { { key: string, label: string, icon: any, menu_only: boolean? } } = {
-	{ key = "overview", label = "shell.workspace.overview", icon = "info-circle", menu_only = true },
-	{ key = "git", label = "shell.workspace.git", icon = "git-branch", menu_only = true },
-	{ key = "threads", label = "shell.workspace.threads", icon = "chat-round-line" },
-	{ key = "bots", label = "shell.workspace.bots", icon = "bot" },
-	{ key = "tasks", label = "shell.workspace.tasks", icon = "checklist" },
-	{ key = "model_settings", label = "shell.workspace.model_settings", icon = "widget" },
-	{ key = "files", label = "shell.workspace.documents", icon = "document" },
-	{ key = "workflows", label = "shell.workspace.workflows", icon = "action-play" },
-	{ key = "commands", label = "shell.workspace.commands", icon = "terminal" },
-	{ key = "sources", label = "shell.workspace.sources", icon = "global" },
-	{ key = "pull_requests", label = "shell.workspace.pull_requests", icon = "pull-request" },
-	{ key = "settings", label = "shell.workspace.project_settings", icon = "settings" },
-}
-
-local TOOL_BY_KEY: { [string]: { key: string, label: string, icon: any, menu_only: boolean? } } = {}
-for _, tool in PROJECT_TOOLS do
-	TOOL_BY_KEY[tool.key] = tool
-end
-
-local pinned_tool_keys = ui.computed(function(): { string }
-	local configured = view.project_tool_pins:get()
-	local out: { string } = {}
-	for _, tool in PROJECT_TOOLS do
-		if table.find(configured, tool.key) then
-			table.insert(out, tool.key)
+local function project_settings_view(project: sessions.Project): Node
+	local id = project.id
+	local name = ui.use_state(project.name)
+	local saving = ui.use_state(false)
+	local error_message = ui.use_state("")
+	local function save_name()
+		local next_name = string.match(name:peek(), "^%s*(.-)%s*$") or ""
+		local current = project_of(id)
+		if not current or saving:peek() then return end
+		if next_name == "" then
+			error_message:set(locale.s("shell.workspace.project_name_required"))
+			return
 		end
+		error_message:set("")
+		if next_name == current.name then
+			name:set(next_name)
+			return
+		end
+		saving:set(true)
+		sessions.rename_project_or_say(id, next_name):after(function()
+			name:set(next_name)
+			saving:set(false)
+		end, function(err: any)
+			saving:set(false)
+			error_message:set(tostring(err.message or locale.s("common.something_went_wrong")))
+		end)
 	end
-	return out
-end)
-
-local function keyboard_tool_keys(): { string }
-	return pinned_tool_keys:get()
-end
-
-local project_tool_refs: { [string]: any } = {}
-
-local function set_tool_pinned(key: string, on: boolean)
-	local pins = table.clone(view.project_tool_pins:peek())
-	local at = table.find(pins, key)
-	if on and not at then
-		table.insert(pins, key)
-	elseif not on and at then
-		table.remove(pins, at)
-	end
-	view.project_tool_pins:set(pins)
-end
-
-local ShortcutMenuRow = ui.component(function(props: {
-	tool: { key: string, label: string, icon: any },
-	on_open: () -> (),
-}): Node
-	local t = props.tool
-	local name = locale.s(t.label)
-	local over = ui.use_state(false)
-	local function is_active(): boolean
-		return view.project_tool:get() == t.key
-	end
-	local function is_pinned(): boolean
-		return table.find(view.project_tool_pins:get(), t.key) ~= nil
-	end
-	return ui.row {
-		id = `workspace-shortcut-row-{t.key}`,
-		w_full = true,
-		h = 32,
-		px = "$space.2",
-		gap = "$space.1",
-		items = "center",
-		rounded = "$radius.md",
-		on_hover = function(inside: boolean)
-			over:set(inside)
-		end,
-		bg = function()
-			return if over:get() or is_active() then "$hover" else "#00000000"
-		end,
-		ui.button {
-			grow = 1,
-			min_w = 0,
-			h = 28,
-			p = 0,
-			role = "menuitemradio",
-			label = name,
-			checked = is_active,
-			bg = "#00000000",
-			hover = { bg = "#00000000" },
-			active = { bg = "#00000000" },
-			cursor = "pointer",
-			on_click = props.on_open,
-			ui.row {
-				w_full = true,
-				gap = "$space.2",
-				items = "center",
-				ds.Icon { name = t.icon, size = 15, color = "$text.secondary" },
-				ui.text { name, grow = 1, min_w = 0, truncate = true, text_size = "$font.size.sm", color = "$text.primary" },
-			},
-		},
-		ui.button {
-			id = `workspace-shortcut-pin-{t.key}`,
-			role = "button",
-			pressed = is_pinned,
-			label = function(): string
-				return locale.s(
-					if is_pinned() then "shell.workspace.unpin_shortcut" else "shell.workspace.pin_shortcut",
-					{ name = name }
-				)
-			end,
-			w = 24,
-			h = 24,
-			p = 0,
-			shrink = 0,
-			items = "center",
-			justify = "center",
-			rounded = "$radius.sm",
-			bg = "#00000000",
-			hover = { bg = "$hover" },
-			active = { bg = "$pressed" },
-			cursor = "pointer",
-			opacity = function(): number
-				return if is_pinned() then 1 elseif over:get() then 0.55 else 0
-			end,
-			color = function(): string
-				return if is_pinned() then "$text.primary" else "$text.tertiary"
-			end,
-			on_click = function()
-				set_tool_pinned(t.key, not is_pinned())
-			end,
-			ds.Icon { name = "pin", size = 14 },
-		},
-	}
-end)
-
-local function shortcuts_menu(): Node
-	local open = ui.use_state(false)
-	local trigger = ds.IconButton {
-		id = "workspace-project-shortcuts",
-		icon = "more-horizontal",
-		label = ui.t("shell.workspace.project_shortcuts"),
-		size = "sm",
-		tone = "quiet",
-		lit = open,
-		expanded = function(): boolean
-			return open:get()
-		end,
-		on_click = function()
-			open:set(not open:peek())
-		end,
-	}
-	return ui.popover(Menu.panel {
-		open = open,
-		anchor = trigger,
-		placement = { side = "bottom", align = "end", offset = 6 },
-		w = 232,
-		label = locale.s("shell.workspace.project_shortcuts"),
-		build = function(): Node
-			local rows: { Node } = {}
-			for _, tool in PROJECT_TOOLS do
-				local t = tool
-				table.insert(rows, ShortcutMenuRow {
-					tool = t,
-					on_open = function()
-						view.project_tool:set(t.key)
-						open:set(false)
-					end,
-				})
-			end
-			return ui.scroll {
-				id = "workspace-shortcuts-scroll",
-				label = locale.t("shell.workspace.project_shortcuts"),
-				w_full = true,
-				max_h = 420,
-				fade = { 8, 8 },
-				fade_overflow = true,
-				ui.column {
-					w_full = true,
-					px = "$space.1",
-					py = "$space.1",
-					rows,
-				},
-			}
-		end,
-	})
-end
-
-local function workspace_toolbar(): Node
-	return ui.row {
-		id = "project-tools-rail",
-		role = "toolbar",
-		label = ui.t("shell.workspace.project_tools"),
-		w_full = true,
-		h = 36,
-		shrink = 0,
-		gap = "$space.1",
-		px = "$space.1",
-		items = "center",
-		relative = true,
-		ui.row {
-			id = "workspace-project-tool-scroll",
-			role = "tablist",
-			label = ui.t("shell.workspace.project_tools"),
-			grow = 1,
-			min_w = 0,
-			h = 34,
-			items = "center",
-			ui.each(pinned_tool_keys, function(key: string): Node
-				local tool = TOOL_BY_KEY[key]
-				local ref = ui.ref()
-				project_tool_refs[key] = ref
-				return ui.div {
-					grow = 1,
-					min_w = 0,
-					items = "center",
-					justify = "center",
-					ds.IconButton {
-						ref = ref,
-						id = `workspace-tool-{key}`,
-						role = "tab",
-						icon = tool.icon,
-						label = ui.t(tool.label),
-						size = "sm",
-						tone = "quiet",
-						lit = function(): boolean
-							return view.project_tool:get() == key
-						end,
-						selected = function(): boolean
-							return view.project_tool:get() == key
-						end,
-						on_key = TabStrip.keys(
-							key,
-							keyboard_tool_keys,
-							function(next_key: string)
-								view.project_tool:set(next_key)
-							end,
-							function(next_key: string): any
-								return project_tool_refs[next_key]
-							end
-						),
-						on_click = function()
-							view.project_tool:set(key)
-						end,
-					},
-				}
-			end, { key = function(key: string): string
-				return key
-			end }),
-		},
-		shortcuts_menu(),
-		ui.div {
-			absolute = true,
-			left = 0,
-			right = 0,
-			bottom = 0,
-			h = 1,
-			pointer_events = "none",
-			bg = "$border.subtle",
-		},
-	}
-end
-
-local function project_settings_view(): Node
-	return project_section("project-view-settings", "shell.workspace.settings", nil,
-		ui.presence(function(): string
-			local p = workspace_project()
-			return if p then p.id else ""
-		end, function(id: string): Node
-			if id == "" then
-				return choose_project_empty("settings")
-			end
-			return ui.scroll {
-				w_full = true,
-				grow = 1,
-				min_h = 0,
-				fade = { 8, 8 },
-				fade_overflow = true,
-				ui.column {
-					w_full = true,
-					px = "$space.1",
-					py = "$space.1",
-					gap = "$space.2",
-					ui.row {
-						w_full = true,
-						gap = "$space.2",
-						items = "center",
-						ds.Tile {
-							label = function(): string
-								local p = workspace_project()
-								return if p then p.name else ""
-							end,
-							hue = function(): string?
-								return route.hue(id)
-							end,
+	local last_name = project.name
+	ui.effect(function()
+		local current = project_of(id)
+		if current and current.name ~= last_name then
+			if name:peek() == last_name then name:set(current.name) end
+			last_name = current.name
+		end
+	end)
+	return ui.column {
+		id = "project-view-settings",
+		w_full = true, items = "center",
+		ds.Settings.Page {
+			title = ui.t("settings.general.title"),
+			description = ui.t("shell.workspace.project_general_description"),
+			ds.Settings.Section {
+				title = ui.t("shell.workspace.project_details"),
+				ds.Settings.Group {
+					ds.Settings.Row {
+						label = locale.t("shell.workspace.project_icon"),
+						lead = ds.Tile {
+							label = function(): string return (project_of(id) or project).name end,
+							hue = function(): string? return route.hue(id) end,
 							src = function(): string?
-								local l = route.look(id)
-								return if l then l.src else nil
+								local look = route.look(id)
+								return if look then look.src else nil
 							end,
 							emoji = function(): string?
-								local l = route.look(id)
-								return if l then l.emoji else nil
+								local look = route.look(id)
+								return if look then look.emoji else nil
 							end,
-							project = id,
-							size = 34,
+							project = id, size = 34,
 						},
-						ui.div {
-							grow = 1,
-							min_w = 0,
-							project_nav_row("project-settings-edit-identity", "document-add", locale.t("shell.workspace.edit_project_identity"), function()
-								local p = workspace_project()
-								if p then
-									M.edit_project(p.id)
-								end
-							end),
+						control = ds.Button {
+							id = "project-settings-edit-identity",
+							size = "sm",
+							tone = "secondary",
+							on_click = function() M.edit_project(id) end,
+							ui.text { locale.t("shell.workspace.change_project_icon") },
 						},
 					},
-					project_detail("shell.workspace.project_name", function(): string
-						local p = workspace_project()
-						return if p then p.name else ""
-					end),
-					project_detail("shell.workspace.project_folder", function(): string
-						local p = workspace_project()
-						return if p then p.path or "" else ""
-					end),
-					project_detail("shell.workspace.device", function(): string
-						local p = workspace_project()
-						if not p then
-							return ""
-						end
-						for _, d in sessions.devices:get() do
-							if d.id == p.device then
-								return d.name
+					ds.Settings.Row {
+						label = locale.t("shell.workspace.project_name"),
+						stacked = true,
+						control = ui.column {
+							gap = "$space.2",
+							ui.row {
+								w_full = true, items = "center", gap = "$space.2",
+								ui.div {
+									grow = 1, min_w = 0,
+									ds.TextField {
+										name = locale.t("shell.workspace.project_name"),
+										value = name,
+										w_full = true,
+										on_commit = save_name,
+									},
+								},
+								ds.Button {
+									size = "sm",
+									disabled = function(): boolean
+										return saving:get() or name:get() == (project_of(id) or project).name
+									end,
+									on_click = save_name,
+									ui.text { locale.t("common.save") },
+								},
+							},
+							ui.show(function() return error_message:get() ~= "" end, ui.text {
+								function() return error_message:get() end, color = "$zeron.status.failed",
+							}),
+						},
+					},
+					ds.Settings.Row {
+						label = locale.t("shell.workspace.project_folder"),
+						description = function(): string return (project_of(id) or project).path or "" end,
+						control = if project.device == sessions.here:peek() and project.path ~= "" then ds.Button {
+							size = "sm",
+							tone = "secondary",
+							on_click = function()
+								local current = project_of(id)
+								if not current then return end
+								local files = require("@app/screens/files/api")
+								files.reveal({ space = id, device = current.device, root = current.path }, ""):after(function() end, function()
+									toast.show { title = ui.t("settings.projects.couldnt_show"):get(), tone = "danger" }
+								end)
+							end,
+							ui.text { ui.t("shell.workspace.project_open_folder") },
+						} else nil,
+					},
+					ds.Settings.Row {
+						label = locale.t("shell.workspace.device"),
+						description = function(): string
+							local device_id = (project_of(id) or project).device
+							for _, device in sessions.devices:get() do
+								if device.id == device_id then return device.name end
 							end
-						end
-						return p.device or locale.s("shell.sidebar.unknown_device")
-					end),
-					project_nav_row("project-archived-chats", "archive-minimalistic", locale.t("shell.workspace.archived_chats"), function()
-						local p = workspace_project()
-						if p then
-							project_tools.open_project_archived(p.id)
-						end
-					end),
-					project_nav_row("project-usage", "list", locale.t("shell.workspace.usage"), function()
-						local p = workspace_project()
-						if p then
-							project_tools.open_project_usage(p.id)
-						end
-					end),
+							return device_id or locale.s("shell.sidebar.unknown_device")
+						end,
+					},
 				},
-			}
-		end, { w_full = true, grow = 1, min_h = 0 })
-	)
+			},
+		},
+	}
 end
 
 local function open_global_pr_board()
@@ -3292,7 +3116,7 @@ local function workspace_threads_header(): Node
 	}
 end
 
-local function project_bots_view(): Node
+local function project_bots_view(settings: boolean?): Node
 	return ui.presence(function(): string
 		return view.tool_project:get() or ""
 	end, function(project_id: string): Node
@@ -3301,37 +3125,143 @@ local function project_bots_view(): Node
 			local project = project_of(project_id)
 			return project ~= nil and project.device == sessions.here:get()
 		end
-		local shown = ui.use_state(true)
+		local shown = if settings then nil else ui.use_state(true)
+		local function can_add(): boolean
+			return bots.projects_supported() and is_local()
+		end
+		local function open_chat(id: string)
+			view.project_popup:set(nil)
+			view.destination:set("home")
+			route.open_session(id)
+		end
+		local notice = ui.show(function(): boolean return not is_local() end, ui.text {
+			locale.t("shell.bots.project_local_only"),
+			text_size = "$font.size.sm",
+			color = "$text.tertiary",
+			wrap = true,
+		})
+		local query = if settings then ui.use_state("") else nil
+		local body = bots.body(shown, workspace_chat_row, open_chat, project_id, query)
+		if settings then
+			local page = require("@app/screens/settings/project_tool_page")
+			return page.view(
+				"workspace-project-bots", "shell.workspace.bots", "shell.workspace.project_bots_description",
+				"shell.workspace.tool_search_bots", query :: State<string>,
+				{
+					ds.Button {
+						id = "workspace-project-add-bot", size = "sm",
+						disabled = function() return not can_add() end,
+						on_click = function() bots.add(project_id) end,
+						ds.Icon { name = "plus", size = 14 },
+						ui.text { ui.t("shell.workspace.add_bot") },
+					},
+				},
+				ui.column { w_full = true, gap = "$space.2", notice, body }
+			)
+		end
 		return ui.column {
 			id = "workspace-project-bots",
 			w_full = true,
 			gap = "$space.1",
-			section_heading("project-bots", "shell.workspace.bots", shown, ds.IconButton {
+			section_heading("project-bots", "shell.workspace.bots", shown :: State<boolean>, ds.IconButton {
 				id = "workspace-project-add-bot",
 				icon = "plus",
 				label = ui.t("shell.workspace.add_bot"),
 				tone = "quiet",
 				size = "sm",
-				disabled = function(): boolean return not bots.projects_supported() or not is_local() end,
+				disabled = function(): boolean return not can_add() end,
 				on_click = function()
 					-- Close the project-tool modal before opening the bot editor.
 					view.project_popup:set(nil)
 					bots.add(project_id)
 				end,
 			}),
-			ui.show(function(): boolean return not is_local() end, ui.text {
-				locale.t("shell.bots.project_local_only"),
-				text_size = "$font.size.xs",
-				color = "$text.tertiary",
-				wrap = true,
-			}),
-			bots.body(shown, workspace_chat_row, function(id: string)
-				view.project_popup:set(nil)
-				view.destination:set("home")
-				route.open_session(id)
-			end, project_id),
+			notice,
+			body,
 		}
 	end, { w_full = true })
+end
+
+local PROJECT_TOOLS = {
+	{ key = "bots", label = "shell.workspace.bots", icon = "bot", view = project_bots_view },
+	{ key = "workflows", label = "shell.workspace.workflows", icon = "action-play", view = project_tools.workflows_view },
+	{ key = "files", label = "shell.workspace.documents", icon = "document", view = project_tools.documents_view },
+	{ key = "commands", label = "shell.workspace.commands", icon = "terminal", view = project_tools.commands_view },
+	{ key = "sources", label = "shell.workspace.sources", icon = "global", view = project_tools.sources_view },
+}
+
+local function project_settings(): Node
+	local project = workspace_project()
+	if not project then return choose_project_empty("settings") end
+	local page = ui.use_state("general")
+	local items: { any } = {
+		{ heading = "Project" },
+		{ value = "general", label = "General", icon = "settings" },
+		{ value = "context", label = locale.s("shell.workspace.project_context"), icon = "document" },
+		{ heading = "Code" },
+		{ value = "tasks", label = "Tasks", icon = "checklist" },
+		{ value = "git", label = "Git", icon = "git-branch" },
+		{ value = "archived", label = locale.s("shell.workspace.archived_chats"), icon = "archive-minimalistic" },
+		{ value = "usage", label = locale.s("shell.workspace.usage"), icon = "list" },
+		{ heading = locale.s("shell.workspace.tools_heading") },
+	}
+	for _, tool in PROJECT_TOOLS do
+		table.insert(items, { value = tool.key, label = locale.s(tool.label), icon = tool.icon })
+	end
+	local task_settings = require("@app/screens/settings/tasks")
+	local code = require("@app/screens/settings/code")
+	local project_id = project.repository or project.id
+	return ui.row {
+		id = "project-settings",
+		w_full = true,
+		h_full = true,
+		min_h = 0,
+		ds.Settings.Nav {
+			value = page,
+			w = 155,
+			items = items,
+		},
+		ui.presence(function(): string return page:get() end, function(id: string): Node
+			local content: Node? = nil
+			for _, tool in PROJECT_TOOLS do
+				if id == tool.key then
+					content = tool.view(true)
+					break
+				end
+			end
+			return ui.scroll {
+				id = "project-settings-scroll",
+				w_full = true, h_full = true, min_h = 0,
+				ui.column {
+					w_full = true, items = "center", px = "$space.3", py = "$space.3",
+					content or (if id == "general" then project_settings_view(project)
+					elseif id == "tasks" then task_settings.view(project_id, project.name, project.id)
+					elseif id == "context" then require("@app/screens/settings/project_context").view(project_id)
+					elseif id == "archived" then project_tools.archived_view(project.id)
+					elseif id == "usage" then require("@app/screens/settings/project_usage").view(project.id)
+					else ds.Settings.Page {
+						title = "Git",
+						description = ui.t("shell.workspace.project_git_description"),
+						ds.Settings.Section {
+							title = "Repositories",
+							ds.Settings.Group {
+								ds.Settings.Row {
+									label = project.github or project.repository or project.path,
+									description = if project.git or project.github then "Connected repository" else "Project folder",
+									stacked = true,
+								},
+							},
+						},
+						code.delivery(project_id),
+						ds.Settings.Section {
+							title = "Pull requests",
+							project_tools.project_pull_requests_view(true),
+						},
+					}),
+				},
+			}
+		end, { grow = 1, min_w = 0, h_full = true }),
+	}
 end
 
 local PROJECT_VIEWS: { [string]: () -> Node } = {
@@ -3346,18 +3276,18 @@ local PROJECT_VIEWS: { [string]: () -> Node } = {
 	commands = project_tools.commands_view,
 	sources = project_tools.sources_view,
 	pull_requests = project_tools.project_pull_requests_view,
-	settings = project_settings_view,
+	settings = project_settings,
 	scheduled = scheduled.sidebar_view,
 	active_tasks = function(): Node return ui.div {} end,
 	global_pull_requests = global_pull_requests_sidebar_view,
 }
 
-local function zeron_project_actions(id: string, device: string?, name: string): Node?
+local function zeron_project_actions(id: string, device: string?, name: string, toolbar: boolean?): Node?
 	if id == NO_PROJECT then
 		return nil
 	end
-	local prefix = if device then `zeron-project-{id}-{device}` else `zeron-project-{id}`
-	local function open_tool(tool: string)
+	local prefix = if toolbar then "workspace-tool" elseif device then `zeron-project-{id}-{device}` else `zeron-project-{id}`
+	local function open_settings()
 		local project = project_of(if device then id else checkout_here(id))
 		if not project then
 			return
@@ -3371,54 +3301,20 @@ local function zeron_project_actions(id: string, device: string?, name: string):
 				end
 			end
 		end
-		if tool == "model_settings" then
-			project_tools.open_model_settings(project.id, project.name)
-		else
-			view.project_popup:set({ project = project.id, tool = tool })
-		end
+		view.project_popup:set({ project = project.id, tool = "settings" })
 	end
-	local function action(key: string): Node
-		local tool = TOOL_BY_KEY[key]
-		return ds.IconButton {
-			id = `{prefix}-{key}`,
-			icon = tool.icon,
-			label = ui.t("shell.workspace.project_tool_for", { tool = locale.s(tool.label), name = name }),
-			size = "sm",
-			tone = "quiet",
-			on_click = function()
-				if key == "tasks" then
-					local project = project_of(if device then id else checkout_here(id))
-					if project then
-						view.project:set(project.id)
-						tasks_store.active_project_id:set(project.repositoryId or project.id)
-					else
-						tasks_store.active_project_id:set(id)
-					end
-					tasks_store.selected_task_id:set(nil)
-					view.project_popup:set(nil)
-					view.open_workspace("tasks")
-					return
-				end
-				open_tool(key)
-			end,
-		}
+	local function open_board()
+		local project = project_of(if device then id else checkout_here(id))
+		if project then view.project:set(project.id) end
+		tasks_store.active_project_id:set(if project then project.repository or project.id else id)
+		tasks_store.selected_task_id:set(nil)
+		view.project_popup:set(nil)
+		view.open_workspace("tasks")
 	end
-	local open = ui.use_state(false)
-	local more = ds.IconButton {
-		id = `{prefix}-more`,
-		icon = "more-horizontal",
-		label = ui.t("shell.workspace.more_tools_for_project", { name = name }),
-		size = "sm",
-		tone = "quiet",
-		lit = open,
-		expanded = function(): boolean
-			return open:get()
-		end,
-		on_click = function()
-			open:set(not open:peek())
-		end,
-	}
+
 	return ui.row {
+		id = if toolbar then "project-tools-rail" else nil,
+		role = if toolbar then "toolbar" else nil,
 		items = "center",
 		shrink = 0,
 		ds.IconButton {
@@ -3435,34 +3331,28 @@ local function zeron_project_actions(id: string, device: string?, name: string):
 				route.new_chat(if device then id else checkout_here(id), if device then device_named(device, id) else nil)
 			end,
 		},
-		action("tasks"),
-		action("settings"),
-		ui.menu(Menu.panel {
-			open = open,
-			anchor = more,
-			placement = { side = "right", align = "start", offset = 6 },
-			w = 220,
-			label = ui.t("shell.workspace.project_tools"),
-			build = function(): Node
-				local rows: { Node } = {}
-				for _, tool in PROJECT_TOOLS do
-					local key = tool.key
-					if key ~= "tasks" and key ~= "settings" then
-						table.insert(rows, Menu.Row {
-							icon = tool.icon,
-							label = locale.t(tool.label),
-							role = "menuitem",
-							on_click = function()
-								open:set(false)
-								open_tool(key)
-							end,
-						})
-					end
-				end
-				return Menu.Group(rows)
-			end,
-		}),
+		ds.IconButton {
+			id = `{prefix}-tasks`,
+			icon = "checklist",
+			label = "Task board",
+			size = "sm",
+			tone = "quiet",
+			on_click = open_board,
+		},
+		ds.IconButton {
+			id = `{prefix}-settings`,
+			icon = "settings",
+			label = ui.t("shell.workspace.project_settings"),
+			size = "sm",
+			tone = "quiet",
+			on_click = open_settings,
+		},
 	}
+end
+
+local function workspace_toolbar(id: string): Node
+	local project = project_of(id)
+	return if project then zeron_project_actions(project.id, nil, project.name, true) :: Node else ui.div {}
 end
 
 local function popup_threads(project: string): Node
@@ -3534,12 +3424,13 @@ local function project_tool_popup(): Node
 				return if p then p.name else ""
 			end,
 			size = "lg",
+			width = if tool == "settings" then 970 else nil,
 			close_in_header = true,
 			build = function(): Node
 				return ui.column {
 					id = "zeron-project-tool-popup",
 					w_full = true,
-					h = 360,
+					h = if tool == "settings" then 560 else 360,
 					if tool == "threads" then popup_threads(project) elseif make then make() else nil,
 				}
 			end,
@@ -3575,6 +3466,87 @@ local function open_delegated_chat(root: string, child: ds.SidebarChildSession)
 		route.open_session(root)
 		lanes.open(root, { kind = "side_chat", id = child.id, title = child.title })
 	end
+end
+
+local devices_open = ui.state("shell_sidebar_devices_open", false)
+local add_remote_open = ui.state("shell_sidebar_add_remote_open", false)
+
+local function devices_control(): Node
+	local trigger = ds.IconButton {
+		id = "sidebar-devices",
+		label = ui.t("settings.devices.title"),
+		tooltip_side = "top",
+		w = 30,
+		h = 30,
+		tone = "quiet",
+		lit = devices_open,
+		expanded = function(): boolean return devices_open:get() end,
+		on_click = function() devices_open:set(not devices_open:peek()) end,
+		ds.Icon { name = "laptop", size = 16 },
+	}
+	return ui.popover(Menu.panel {
+		open = devices_open,
+		anchor = trigger,
+		placement = { side = "top", align = "end", offset = 6 },
+		w = 228,
+		label = locale.s("settings.devices.title"),
+		build = function(): Node
+			local rows = {}
+			local selected = where.remembered:get().device or sessions.here:get()
+			for _, d in sessions.computers(sessions.devices:get()) do
+				local online = d.here or (if d.seen then ui.now() / 1000 - d.seen <= 70 else d.online == true)
+				table.insert(rows, Menu.Row {
+					id = `sidebar-device-{d.id}`,
+					icon = "laptop",
+					label = d.name,
+					description = if d.here then ui.t("settings.devices.this_device") elseif not online then ui.t("settings.devices.offline") else nil,
+					checked = function(): boolean return selected == d.id end,
+					disabled = not online,
+					on_click = function()
+						devices_open:set(false)
+						route.new_chat(route.current:peek().project, d.id)
+					end,
+				})
+			end
+			local cloud_available = false
+			if cloud.on() then
+				for _, p in sessions.projects:get() do
+					if cloud.reaches(p.github) or (p.device and string.sub(p.device, 1, 6) == "cloud-" and p.github) then
+						cloud_available = true
+						break
+					end
+				end
+			end
+			if cloud_available then
+				table.insert(rows, Menu.Row {
+					id = "sidebar-device-cloud",
+					icon = "cloud",
+					label = "Cloud",
+					on_click = function()
+						devices_open:set(false)
+						route.new_chat(route.current:peek().project, "cloud")
+					end,
+				})
+			end
+			return ui.column {
+				w_full = true,
+				Menu.Group { table.unpack(rows) },
+				Menu.Rule {},
+				Menu.Group {
+					Menu.Row {
+						id = "sidebar-add-remote-device",
+						icon = "plus",
+						label = "Add a remote machine",
+						role = "button",
+						on_click = function()
+							devices_open:set(false)
+							add_remote_open:set(true)
+						end,
+					},
+				},
+			}
+		end,
+	})
 end
 
 local function sidebar_body(props: Props, card: boolean, workspace: boolean): Node
@@ -3631,7 +3603,7 @@ local function sidebar_body(props: Props, card: boolean, workspace: boolean): No
 				header = workspace_header(),
 				navigation = workspace_navigation(),
 				toolbar = ui.presence(function(): string?
-					return if toolbar_shown() then "tools" else nil
+					return if toolbar_shown() then view.project:get() else nil
 				end, workspace_toolbar, {
 					w_full = true,
 					shrink = 0,
@@ -3645,8 +3617,14 @@ local function sidebar_body(props: Props, card: boolean, workspace: boolean): No
 				hide_account = false,
 			}
 			else nil,
-		foot_actions = if workspace and not props.island then usage_popover.Control(30, 16, "top") else nil,
-		foot_actions_width = if workspace and not props.island then 30 else nil,
+		foot_actions = if workspace and not props.island then ui.row {
+			gap = "$zeron.list.gap",
+			items = "center",
+			devices_control(),
+			usage_popover.Control(30, 16, "top"),
+			add_remote_device.Dialog(add_remote_open),
+		} else nil,
+		foot_actions_width = if workspace and not props.island then 60 + ((ui.theme.get("zeron.list.gap") :: number?) or 2) else nil,
 		-- (A device's "+", inside a project's group: on that device too.)
 		on_new = function(project: string?, device: string?)
 			if view.destination:peek() ~= "home" then

@@ -1352,7 +1352,7 @@ export class CloudAccount extends DurableObject<Env> {
    * A Cloud machine starts a delegate for the chat it hosts: a session of its
    * own on a machine of its own, on the parent's project and repository (a
    * machine never names another repository), from `branch` or the parent's
-   * base. One level only — a delegate never starts delegates. The child's
+   * base. The child's
    * chat row is written here, as the user: a machine may only write rows it
    * hosts, and the edge alone knows which machine it just made.
    */
@@ -1373,9 +1373,6 @@ export class CloudAccount extends DurableObject<Env> {
     }
     const parent = this.sessions.get(parentChatId);
     if (!parent) return fail(404, "unknown_session", "No Cloud session for the parent chat.");
-    if (parent.parentChatId !== undefined) {
-      return fail(403, "too_deep", "A delegated chat can't start chats of its own.");
-    }
     const existing = this.sessions.get(chatId);
     if (existing && existing.parentChatId !== parentChatId) {
       return fail(409, "conflict", "That chat already has a Cloud session.");

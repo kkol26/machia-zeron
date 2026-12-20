@@ -1,0 +1,29 @@
+use "../../apps/zgx/fonts/Geist.ttf"
+use "../../apps/zgx/fonts/Geist-SemiBold.ttf"
+import "./theme.elyx" as theme
+
+export screen = frame {
+  width: 640px, height: 550px, fill: theme.colors.workspace,
+  children: [label1, surface2, label3, label4, surface5, label6, label7, surface8, label9, label10, surface11, label12, label13, surface14, label15, label16, surface17, label18, label19],
+  label1 = text {left: 34px, top: 28px, contents: "Geist", font-size: 28, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  surface2 = frame {left: 34px, top: 92px, width: 570px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label3 = text {left: 34px, top: 112px, contents: "15 px    Regular", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  label4 = text {left: 256px, top: 112px, contents: "Conversation text", font-size: 15, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  surface5 = frame {left: 34px, top: 164px, width: 570px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label6 = text {left: 34px, top: 184px, contents: "14 px    Regular", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  label7 = text {left: 256px, top: 184px, contents: "Ask anything, @ to mention…", font-size: 14, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  surface8 = frame {left: 34px, top: 236px, width: 570px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label9 = text {left: 34px, top: 256px, contents: "13 px    SemiBold", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  label10 = text {left: 256px, top: 256px, contents: "Project Orchestrator", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  surface11 = frame {left: 34px, top: 308px, width: 570px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label12 = text {left: 34px, top: 328px, contents: "12 px    Regular", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  label13 = text {left: 256px, top: 328px, contents: "Default Verified", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink},
+  surface14 = frame {left: 34px, top: 380px, width: 570px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label15 = text {left: 34px, top: 400px, contents: "11 px    SemiBold", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  label16 = text {left: 256px, top: 400px, contents: "Approve and queue", font-size: 11, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  surface17 = frame {left: 34px, top: 452px, width: 570px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label18 = text {left: 34px, top: 472px, contents: "10 px    Regular", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  label19 = text {left: 256px, top: 472px, contents: "WORKFLOW", font-size: 10, font-family: "Geist", font-style: "Regular", fill: theme.colors.ink}
+}
+
+

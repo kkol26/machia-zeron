@@ -77,6 +77,8 @@ export type PageProps = {
 	aside: Node?,
 	aside_w: number?,
 	aside_top: control.Live<boolean>?,
+	wide: boolean?,
+	max_w: number?,
 	[number]: Child,
 }
 
@@ -134,7 +136,7 @@ function M.Page(props: PageProps): Node
 	return ui.column {
 		w_full = true,
 		-- (A theme number, read as it is built: max_w takes points.)
-		max_w = ui.theme.get("zeron.settings.measure") :: number?,
+		max_w = if props.max_w ~= nil then props.max_w elseif props.wide then nil else ui.theme.get("zeron.settings.measure") :: number?,
 		gap = "$space.6",
 		ui.row {
 			-- Inset to the rows' text, as a section's title is: the page's
@@ -230,7 +232,7 @@ end
 
 -- A card of rows, a hairline between each, running from the card's edge to
 -- its edge: the rule splits the card, it doesn't underline the text.
-export type GroupProps = { [number]: Child }
+export type GroupProps = { h_full: boolean?, [number]: Child }
 
 function M.Group(props: GroupProps): Node
 	local items: { any } = {}
@@ -244,6 +246,7 @@ function M.Group(props: GroupProps): Node
 	end
 	return ui.column {
 		w_full = true,
+		h_full = props.h_full,
 		rounded = "$radius.xl",
 		bg = material.pick("$zeron.settings.tint", "$zeron.settings.card"),
 		border = 1,

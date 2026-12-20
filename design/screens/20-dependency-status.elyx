@@ -1,0 +1,104 @@
+use "../../apps/zgx/fonts/Geist.ttf"
+use "../../apps/zgx/fonts/Geist-SemiBold.ttf"
+import "./theme.elyx" as theme
+import "../../apps/zgx/ui/assets/icons/ui/clock-circle.svg" as svgclockcircle
+import "../../apps/zgx/ui/assets/icons/ui/alt-arrow-right.svg" as svgaltarrowright
+import "../../apps/zgx/ui/assets/icons/ui/status-approval.svg" as svgstatusapproval
+import "../../apps/zgx/ui/assets/icons/ui/check-circle.svg" as svgcheckcircle
+import "../../apps/zgx/ui/assets/icons/ui/info-circle.svg" as svginfocircle
+
+export revision = frame {
+  left: 0px, top: 0px, width: 400px, height: 157px, fill: theme.colors.card,
+  children: [label1, glyph2, label3, label4, surface5, label6, glyph7],
+  label1 = text {left: 16px, top: 14px, contents: "B   Show revision badge", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph2 = asset {left: 16px, top: 50px, width: 16px, height: 16px, contents: svgclockcircle, fill: theme.colors.waiting},
+  label3 = text {left: 39px, top: 49px, contents: "Waiting for A on main", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.waiting},
+  label4 = text {left: 16px, top: 76px, contents: "Needs 83bd104  ·  main is at e314021", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface5 = frame {left: 16px, top: 110px, width: 368px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label6 = text {left: 16px, top: 125px, contents: "Open A", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.selected},
+  glyph7 = asset {left: 369px, top: 124px, width: 15px, height: 15px, contents: svgaltarrowright, fill: theme.colors.selected}
+}
+
+export wrongTarget = frame {
+  left: 0px, top: 480px, width: 400px, height: 157px, fill: theme.colors.card,
+  children: [label8, glyph9, label10, label11, surface12, label13, glyph14],
+  label8 = text {left: 16px, top: 14px, contents: "B   Show revision badge", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph9 = asset {left: 16px, top: 50px, width: 16px, height: 16px, contents: svgclockcircle, fill: theme.colors.waiting},
+  label10 = text {left: 39px, top: 49px, contents: "Waiting for A on main", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.waiting},
+  label11 = text {left: 16px, top: 76px, contents: "83bd104 is on feature/ui only.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface12 = frame {left: 16px, top: 110px, width: 368px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label13 = text {left: 16px, top: 125px, contents: "Open A", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.selected},
+  glyph14 = asset {left: 369px, top: 124px, width: 15px, height: 15px, contents: svgaltarrowright, fill: theme.colors.selected}
+}
+
+export outcome = frame {
+  left: 0px, top: 960px, width: 400px, height: 157px, fill: theme.colors.card,
+  children: [label15, glyph16, label17, label18, surface19, label20, glyph21],
+  label15 = text {left: 16px, top: 14px, contents: "B   Show revision badge", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph16 = asset {left: 16px, top: 50px, width: 16px, height: 16px, contents: svgclockcircle, fill: theme.colors.waiting},
+  label17 = text {left: 39px, top: 49px, contents: "Waiting for the audit report", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.waiting},
+  label18 = text {left: 16px, top: 76px, contents: "A must deliver the report before B starts.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface19 = frame {left: 16px, top: 110px, width: 368px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label20 = text {left: 16px, top: 125px, contents: "Open A", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.selected},
+  glyph21 = asset {left: 369px, top: 124px, width: 15px, height: 15px, contents: svgaltarrowright, fill: theme.colors.selected}
+}
+
+export hold = frame {
+  left: 0px, top: 1440px, width: 400px, height: 157px, fill: theme.colors.card,
+  children: [label22, glyph23, label24, label25, surface26, label27, glyph28],
+  label22 = text {left: 16px, top: 14px, contents: "B   Show revision badge", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph23 = asset {left: 16px, top: 50px, width: 16px, height: 16px, contents: svgclockcircle, fill: theme.colors.waiting},
+  label24 = text {left: 39px, top: 49px, contents: "Waiting for the checkout", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.waiting},
+  label25 = text {left: 16px, top: 76px, contents: "A is using this checkout. B will wait for release.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface26 = frame {left: 16px, top: 110px, width: 368px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label27 = text {left: 16px, top: 125px, contents: "Open A", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.selected},
+  glyph28 = asset {left: 369px, top: 124px, width: 15px, height: 15px, contents: svgaltarrowright, fill: theme.colors.selected}
+}
+
+export unresolved = frame {
+  left: 0px, top: 1920px, width: 400px, height: 157px, fill: theme.colors.card,
+  children: [label29, glyph30, label31, label32, surface33, label34, glyph35],
+  label29 = text {left: 16px, top: 14px, contents: "B   Show revision badge", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph30 = asset {left: 16px, top: 50px, width: 16px, height: 16px, contents: svgstatusapproval, fill: theme.colors.waiting},
+  label31 = text {left: 39px, top: 49px, contents: "A was cancelled", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.waiting},
+  label32 = text {left: 16px, top: 76px, contents: "B still needs the revision on main.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface33 = frame {left: 16px, top: 110px, width: 368px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label34 = text {left: 16px, top: 125px, contents: "Resolve dependency", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.selected},
+  glyph35 = asset {left: 369px, top: 124px, width: 15px, height: 15px, contents: svgaltarrowright, fill: theme.colors.selected}
+}
+
+export legacy = frame {
+  left: 0px, top: 2400px, width: 400px, height: 157px, fill: theme.colors.card,
+  children: [label36, glyph37, label38, label39, surface40, label41, glyph42],
+  label36 = text {left: 16px, top: 14px, contents: "B   Show revision badge", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph37 = asset {left: 16px, top: 50px, width: 16px, height: 16px, contents: svgstatusapproval, fill: theme.colors.waiting},
+  label38 = text {left: 39px, top: 49px, contents: "Requirement unclear", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.waiting},
+  label39 = text {left: 16px, top: 76px, contents: "The earlier record has no target revision.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface40 = frame {left: 16px, top: 110px, width: 368px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label41 = text {left: 16px, top: 125px, contents: "Resolve dependency", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.selected},
+  glyph42 = asset {left: 369px, top: 124px, width: 15px, height: 15px, contents: svgaltarrowright, fill: theme.colors.selected}
+}
+
+export satisfied = frame {
+  left: 0px, top: 2880px, width: 400px, height: 157px, fill: theme.colors.card,
+  children: [label43, glyph44, label45, label46, surface47, label48, glyph49],
+  label43 = text {left: 16px, top: 14px, contents: "B   Show revision badge", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph44 = asset {left: 16px, top: 50px, width: 16px, height: 16px, contents: svgcheckcircle, fill: theme.colors.success},
+  label45 = text {left: 39px, top: 49px, contents: "Requirement met", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.success},
+  label46 = text {left: 16px, top: 76px, contents: "main contains 83bd104. B can start.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface47 = frame {left: 16px, top: 110px, width: 368px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label48 = text {left: 16px, top: 125px, contents: "Open A", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.selected},
+  glyph49 = asset {left: 369px, top: 124px, width: 15px, height: 15px, contents: svgaltarrowright, fill: theme.colors.selected}
+}
+
+export waived = frame {
+  left: 0px, top: 3360px, width: 400px, height: 157px, fill: theme.colors.card,
+  children: [label50, glyph51, label52, label53, surface54, label55, glyph56],
+  label50 = text {left: 16px, top: 14px, contents: "B   Show revision badge", font-size: 14, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph51 = asset {left: 16px, top: 50px, width: 16px, height: 16px, contents: svginfocircle, fill: theme.colors.selected},
+  label52 = text {left: 39px, top: 49px, contents: "Allowed to proceed", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.selected},
+  label53 = text {left: 16px, top: 76px, contents: "The exception applies only to B. main is unchanged.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface54 = frame {left: 16px, top: 110px, width: 368px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label55 = text {left: 16px, top: 125px, contents: "Open A", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.selected},
+  glyph56 = asset {left: 369px, top: 124px, width: 15px, height: 15px, contents: svgaltarrowright, fill: theme.colors.selected}
+}

@@ -136,6 +136,13 @@ pub(crate) fn static_models() -> Vec<Model> {
             vec![service_tier()],
         ),
         model(
+            "gpt-6.1-terra",
+            "GPT-6.1-Terra",
+            "Balanced frontier model for everyday coding and tasks.",
+            ULTRA_LADDER,
+            vec![service_tier()],
+        ),
+        model(
             "gpt-6-astra",
             "GPT-6-Astra",
             "Frontier intelligence for the most demanding work.",
@@ -204,12 +211,17 @@ mod tests {
     #[test]
     fn catalog_is_newest_first_with_service_tiers() {
         let models = static_models();
-        assert_eq!(models.len(), 8);
+        assert_eq!(models.len(), 9);
         assert_eq!(models[0].id, "gpt-6.1-sol");
         assert!(models[0].reasoning_levels.contains(&ReasoningLevel::Ultra));
-        assert_eq!(models[3].id, "gpt-6-luna");
-        assert!(models[3].reasoning_levels.contains(&ReasoningLevel::Max));
-        assert!(!models[3].reasoning_levels.contains(&ReasoningLevel::Ultra));
+        assert_eq!(models[1].id, "gpt-6.1-terra");
+        assert!(models[1].reasoning_levels.contains(&ReasoningLevel::Ultra));
+        let luna = models
+            .iter()
+            .find(|m| m.id == "gpt-6-luna")
+            .expect("gpt-6-luna in catalog");
+        assert!(luna.reasoning_levels.contains(&ReasoningLevel::Max));
+        assert!(!luna.reasoning_levels.contains(&ReasoningLevel::Ultra));
         for m in &models {
             let tier = m.options.iter().find(|o| o.id == "serviceTier");
             // Daybreak Blue reports no service tiers on the wire.

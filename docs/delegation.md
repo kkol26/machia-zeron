@@ -1,6 +1,6 @@
 # Delegating in the background
 
-A chat hands work to child chats, on any provider and any of the person's devices, and ends its turn. Zeron's engine on
+A chat, including a subagent, hands work to its own child chats, on any provider and any of the person's devices, and ends its turn. Zeron's engine on
 the parent's device watches the children, the parent reads **Waiting**, and it is woken once with what settled. Nothing
 in it needs a live runtime or a blocking tool call, so it works the same for every harness.
 

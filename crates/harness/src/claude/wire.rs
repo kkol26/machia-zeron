@@ -41,9 +41,25 @@ pub(crate) struct ControlResponseBody {
     /// Why an `error` response failed (a string on every CLI seen so far).
     #[serde(default)]
     pub error: Option<Value>,
+    #[serde(default)]
+    pub response: Option<Value>,
 }
 
 impl ControlResponseBody {
+    pub fn context_report(&self) -> Option<Value> {
+        let body = self.response.as_ref().filter(|_| self.subtype == "success")?;
+        body["categories"].as_array()?;
+        body["totalTokens"].as_u64()?;
+        body["maxTokens"].as_u64().filter(|window| *window > 0)?;
+        Some(json!({
+            "categories": body["categories"], "totalTokens": body["totalTokens"],
+            "maxTokens": body["maxTokens"], "autoCompactThreshold": body["autoCompactThreshold"],
+            "isAutoCompactEnabled": body["isAutoCompactEnabled"], "mcpTools": body["mcpTools"],
+            "mcpInstructions": body["mcpInstructions"], "memoryFiles": body["memoryFiles"],
+            "agents": body["agents"], "skills": body["skills"],
+        }))
+    }
+
     /// The failure text of an `error` response; `None` for a success.
     pub fn error_message(&self) -> Option<String> {
         if self.subtype != "error" {
@@ -312,6 +328,10 @@ impl ResultFrame {
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct UsageBody {
+    #[serde(default)]
+    pub cache_read_input_tokens: Option<u64>,
+    #[serde(default)]
+    pub cache_creation_input_tokens: u64,
     #[serde(default)]
     pub input_tokens: u64,
     #[serde(default)]
@@ -608,6 +628,14 @@ pub(crate) fn initialize_request_line(request_id: &str) -> String {
     .to_string()
 }
 
+pub(crate) fn context_report_request_line(request_id: &str) -> String {
+    json!({
+        "type": "control_request", "request_id": request_id,
+        "request": { "subtype": "get_context_usage", "detail": "summary" },
+    })
+    .to_string()
+}
+
 /// Switch the live process's model (`None` = the user's default model).
 pub(crate) fn set_model_request_line(request_id: &str, model: Option<&str>) -> String {
     json!({
@@ -722,6 +750,27 @@ pub(crate) fn interrupt_request_line(request_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_report_control_keeps_runtime_categories_and_compaction() {
+        let request: Value = serde_json::from_str(&context_report_request_line("context-1")).unwrap();
+        assert_eq!(request["request_id"], "context-1");
+        assert_eq!(request["request"], json!({ "subtype": "get_context_usage", "detail": "summary" }));
+
+        let frame = json!({ "type": "control_response", "response": {
+            "request_id": "context-1", "subtype": "success", "response": {
+                "categories": [{ "id": "messages", "name": "Messages", "tokens": 8000, "kind": "used" }],
+                "totalTokens": 8000, "maxTokens": 200000, "isAutoCompactEnabled": true, "autoCompactThreshold": 180000,
+            },
+        }});
+        let Frame::ControlResponse(frame) = parse_frame(&frame.to_string()).unwrap() else {
+            panic!("expected a control response");
+        };
+        let report = frame.response.context_report().unwrap();
+        assert_eq!(report["categories"][0]["tokens"], 8000);
+        assert_eq!(report["autoCompactThreshold"], 180000);
+        assert!(ControlResponseBody { subtype: "error".into(), response: Some(report), ..Default::default() }.context_report().is_none());
+    }
 
     #[test]
     fn steer_priority_follows_tool_state() {

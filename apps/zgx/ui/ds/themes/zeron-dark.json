@@ -22,7 +22,7 @@
 		// zgx's own surfaces (its tooltips): lifted above the menus it shows over (a deep charcoal), opaque, so a tooltip reads as one.
 		"popover.bg": "#2a2a2f",
 		"surface": {
-			"sunken": "#000000c2",
+			"sunken": "#ffffff05",
 			"base": "#ffffff08",
 			"raised": "#ffffff0f",
 			// Popovers and sheets: their own darker glass over a backdrop blur.

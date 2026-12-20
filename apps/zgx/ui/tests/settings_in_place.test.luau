@@ -51,16 +51,41 @@ local function open(page: string?): any
 	return app
 end
 
-test("the pages list under Personal, Devices and Organization", function()
+test("global settings preserve their pages under the new groups", function()
 	local app = open()
-	for _, label in { "Personal", "Devices", "Organization", "General", "Appearance", "Notifications", "Account", "Providers", "Members" } do
+	app:set_state("shell_fixture.plugins", true)
+	app:frames(20)
+	for _, label in { "App", "Agents", "Code", "Customize", "Account" } do
 		expect(app:has(`{NAV} >> "{label}"`)).to_be(true)
 	end
-	-- The account's page is "Account" (its id still `profile`): no "Profile".
-	expect(app:has(`{NAV} >> "Profile"`)).to_be(false)
+	for _, label in { "General", "Appearance", "Activity", "Notifications", "Voice", "Shortcuts", "Appshots", "About",
+		"Providers", "Devices", "Autonomy", "Browsing", "History", "Archived", "MCP", "Projects", "Files",
+		"Tasks", "Git", "Plugins", "Themes", "Templates", "Profile", "Members" } do
+		expect(app:has(`{NAV} >> role:tab "{label}"`)).to_be(true)
+	end
 	expect(app:state("shell_route_path")).to_be("/settings/general")
 	expect(shows(app, PAGE, "Send messages with")).to_be(true)
-	expect(shows(app, PAGE, "Credit Zeron in commits")).to_be(true)
+	expect(shows(app, PAGE, "Worktree")).to_be(false)
+end)
+
+test("global Git and workspace defaults can be set independently", function()
+	local app = open("Git")
+	app:click('#task-default-gitDelivery >> role:button "How changes land"')
+	app:frames(15)
+	app:click('role:menuitem "Merge from a branch"')
+	app:frames(15)
+	app:click(`{NAV} >> role:tab "Tasks"`)
+	app:frames(20)
+	app:scroll("#settings-page-scroll", 260)
+	app:frames(20)
+	app:click('#task-default-workspace >> role:button "Where tasks make edits"')
+	app:frames(15)
+	app:click('role:menuitem "Current checkout"')
+	app:frames(15)
+	local defaults = app:state("tasks.settings").execution.global
+	expect(defaults.gitDelivery).to_be("mergeBranch")
+	expect(defaults.workspace).to_be("currentCheckout")
+	expect(app:error()).to_be_nil()
 end)
 
 test("the search finds a page and a setting, and opens the setting's page at it", function()
@@ -161,7 +186,7 @@ test("a member who isn't an admin sees roles, not the ways to change them", func
 end)
 
 test("your name saves in place, the field and the page staying the same nodes", function()
-	local app = open("Account")
+	local app = open("Profile")
 	expect(app:text(`{PAGE} >> role:textbox "Name"`)).to_be("Ada Lovelace")
 	local field = node(app, PAGE, "textbox", "Name")
 	app:fill(`{PAGE} >> role:textbox "Name"`, "Ada King")
@@ -182,12 +207,9 @@ test("your name saves in place, the field and the page staying the same nodes", 
 end)
 
 test("an engine switch flips at once, and back if refused", function()
-	local app = open()
+	local app = open("Git")
 	local credit = `{PAGE} >> role:switch "Credit Zeron in commits"`
 	expect(app:tree(credit)).to_contain("unchecked")
-	-- (Under General's other rows: brought into view.)
-	app:scroll(PAGE, 600)
-	app:frames(4)
 	app:click(credit)
 	app:frames(10)
 	expect(asked(app, "settings.engine:SetCommitCredit")).to_be(true)
@@ -215,7 +237,7 @@ test("opening a page asks once a visit, not again as it builds again", function(
 end)
 
 test("signing out asks first, then ends at setup", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:scroll(PAGE, 3000)
 	app:frames(4)
 	app:click(`{PAGE} >> role:button "Sign out"`)
@@ -226,19 +248,26 @@ test("signing out asks first, then ends at setup", function()
 	expect(asked(app, "app.onboard")).to_be(true)
 end)
 
-test("each heading shows once, its pages under it, ahead of Archived", function()
+test("each global group shows once with its pages in order", function()
 	local app = open()
+	app:set_state("shell_fixture.plugins", true)
+	app:frames(20)
 	local tree = app:tree(NAV)
 	local function at(label: string): number
-		return (tree:find(`"{label}"`, 1, true)) or 0
+		local position = tree:find(`"{label}"`, 1, true)
+		expect(position).never.to_be_nil()
+		return position or 0
 	end
-	local _, headings = tree:gsub('"Organization"', "")
-	expect(headings).to_be(1)
-	expect(at("Personal") < at("General")).to_be(true)
-	expect(at("Account") < at("Devices")).to_be(true)
-	expect(at("Providers") < at("Organization")).to_be(true)
-	expect(at("Organization") < at("Members")).to_be(true)
-	expect(at("Members") < at("Archived")).to_be(true)
+	for _, group in { "App", "Agents", "Code", "Customize", "Account" } do
+		local _, headings = tree:gsub(`"{group}"`, "")
+		expect(headings).to_be(1)
+	end
+	expect(at("App") < at("General")).to_be(true)
+	expect(at("Agents") < at("Providers")).to_be(true)
+	expect(at("Archived") < at("Code")).to_be(true)
+	expect(at("Code") < at("Tasks")).to_be(true)
+	expect(at("Customize") < at("Plugins")).to_be(true)
+	expect(at("Account") < at("Profile")).to_be(true)
 end)
 
 test("Providers shows another device's agents when it's chosen", function()
@@ -270,7 +299,7 @@ local function box(app: any, target: string): (number, number, number, number)
 end
 
 test("Profile, too narrow for two columns, centres the card over groups at the page's measure", function()
-	local app = open("Account")
+	local app = open("Profile")
 	-- The narrowest main window (760 wide).
 	app:resize(760, 900)
 	app:frames(30)
@@ -351,7 +380,7 @@ test("Files: the autosave delay shows while Autosave is on, each kept as set", f
 end)
 
 test("Profile asks whether a username is free only while you're choosing one", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:wait('"never shown, only waited past"', { timeout_ms = 500 })
 	app:frames(10)
 	for _, c in calls(app) do
@@ -366,7 +395,7 @@ test("Profile asks whether a username is free only while you're choosing one", f
 end)
 
 test("Profile's fields stay the same nodes as the card moves over and beside them", function()
-	local app = open("Account")
+	local app = open("Profile")
 	local field = node(app, PAGE, "textbox", "Name")
 	expect(field).never.to_be_nil()
 	app:resize(760, 900)
@@ -481,7 +510,7 @@ test("a new chat's picture: chosen, kept, named, removed; its effect said, and g
 end)
 
 -- About & updates: the host's `about` stood in for, each state of an update.
-local ABOUT = "About & updates"
+local ABOUT = "About"
 local function about(app: any, fields: { [string]: any })
 	local now = { app_version = "0.2.131", app_build = "1793000000", available = false }
 	for k, v in fields do
@@ -671,7 +700,7 @@ test("signed out, Account shows no forms: what an account gives, and the way to 
 	app:frames(30)
 	app:command("shell.settings")
 	app:frames(20)
-	app:click(`{NAV} >> role:tab "Account"`)
+	app:click(`{NAV} >> role:tab "Profile"`)
 	app:frames(30)
 	expect(app:has(`{PAGE} >> role:heading "Account"`)).to_be(true)
 	expect(shows(app, PAGE, "Sign in to show up as yourself across Zeron.")).to_be(true)
@@ -703,7 +732,7 @@ end)
 
 -- Profile: your title, your photo and deleting your account.
 test("a title is saved with the name's Save, and comes back from the edge", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:type('role:textbox "Title"', "Analyst")
 	app:frames(6)
 	app:click(`{PAGE} >> role:button "Save changes"`)
@@ -723,7 +752,7 @@ test("a title is saved with the name's Save, and comes back from the edge", func
 end)
 
 test("a photo is placed in a circle, cut from the middle at first, and can be removed", function()
-	local app = open("Account")
+	local app = open("Profile")
 	expect(app:has(`{PAGE} >> role:button "Remove"`)).to_be(false)
 	app:click(`{PAGE} >> role:button "Change"`)
 	app:frames(10)
@@ -754,7 +783,7 @@ test("a photo is placed in a circle, cut from the middle at first, and can be re
 end)
 
 test("zooming the photo cuts a smaller square, kept inside the picture", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:click(`{PAGE} >> role:button "Change"`)
 	app:frames(10)
 	app:set_state("settings_photo_zoom", 2)
@@ -792,7 +821,7 @@ local function deletes_asked(app: any): number
 end
 
 test("deleting the account takes your address typed back, then signs out to setup", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:scroll(PAGE, 3000)
 	app:frames(4)
 	app:click(`{PAGE} >> role:button "Delete account"`)
@@ -819,7 +848,7 @@ test("deleting the account takes your address typed back, then signs out to setu
 end)
 
 test("typing your address and then cancelling deletes nothing", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:scroll(PAGE, 3000)
 	app:frames(4)
 	app:click(`{PAGE} >> role:button "Delete account"`)
@@ -846,7 +875,7 @@ test("typing your address and then cancelling deletes nothing", function()
 end)
 
 test("a delete that didn't go through says so plainly and can be tried again", function()
-	local app = open("Account")
+	local app = open("Profile")
 	-- Offline: said as what happened, no mechanism; still signed in.
 	try_delete(app, "ada@example.net", "offline")
 	expect(app:has('"Zeron can\'t be reached right now."')).to_be(true)
@@ -867,7 +896,7 @@ end)
 -- Mac can): the engine asks for it, the browser opens, and it goes once
 -- you're back.
 test("deleting asks you to sign in again first, then deletes once you have", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:set_state("settings_stub_step_up_word", "wait")
 	try_delete(app, "ada@example.net", "step_up_required")
 	expect(asked(app, "account.delete_signed_in")).to_be(true)
@@ -886,7 +915,7 @@ test("deleting asks you to sign in again first, then deletes once you have", fun
 end)
 
 test("closing the dialog while you sign in again stops waiting, and deletes nothing", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:set_state("settings_stub_step_up_word", "wait")
 	try_delete(app, "ada@example.net", "step_up_required")
 	expect(app:state("settings_delete_signing_in")).to_be(true)
@@ -905,7 +934,7 @@ test("closing the dialog while you sign in again stops waiting, and deletes noth
 end)
 
 test("a sign-in again that doesn't land, or a refusal after it, says so plainly", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:set_state("settings_stub_step_up_word", "timed_out")
 	try_delete(app, "ada@example.net", "step_up_required")
 	expect(app:has('"Signing in again took too long, so nothing was deleted. Try again."')).to_be(true)
@@ -937,7 +966,7 @@ local function count(app: any, scope: string, text: string): number
 end
 
 test("signing keys list this computer first, then the others; a revoked one stays quietly", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:scroll(PAGE, 2000)
 	app:frames(10)
 	expect(app:has(`{PAGE} >> "Signing keys"`)).to_be(true)
@@ -956,7 +985,7 @@ test("signing keys list this computer first, then the others; a revoked one stay
 end)
 
 test("revoking a signing key asks first, then the engine revokes it and it shows Revoked", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:scroll(PAGE, 2000)
 	app:frames(10)
 	-- Asked, then let go: nothing revoked.
@@ -978,14 +1007,14 @@ test("revoking a signing key asks first, then the engine revokes it and it shows
 end)
 
 test("a signing key added on another device is New for one visit", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:scroll(PAGE, 2000)
 	app:frames(10)
 	expect(app:has(`{PAGE} >> "New"`)).to_be(true)
 	-- The next visit: seen.
 	app:click(`{NAV} >> role:tab "General"`)
 	app:frames(20)
-	app:click(`{NAV} >> role:tab "Account"`)
+	app:click(`{NAV} >> role:tab "Profile"`)
 	app:frames(30)
 	app:scroll(PAGE, 2000)
 	app:frames(10)
@@ -1001,7 +1030,7 @@ test("no signing keys yet: the card says how one is made", function()
 	app:command("settings_stub.sign_in")
 	app:command("shell.settings")
 	app:frames(20)
-	app:click(`{NAV} >> role:tab "Account"`)
+	app:click(`{NAV} >> role:tab "Profile"`)
 	app:frames(30)
 	app:scroll(PAGE, 2000)
 	app:frames(10)
@@ -1011,7 +1040,7 @@ test("no signing keys yet: the card says how one is made", function()
 end)
 
 test("your photo shows at both sidebars' feet once chosen, and goes when removed", function()
-	local app = open("Account")
+	local app = open("Profile")
 	local foot = `{NAV} >> role:button "Ada"`
 	expect(app:has(foot)).to_be(true)
 	local before = app:tree(foot)
@@ -1031,7 +1060,7 @@ test("your photo shows at both sidebars' feet once chosen, and goes when removed
 	expect(app:tree('#shell-sidebar >> role:button "Ada"')).to_contain("img")
 	app:command("shell.settings")
 	app:frames(20)
-	app:click(`{NAV} >> role:tab "Account"`)
+	app:click(`{NAV} >> role:tab "Profile"`)
 	app:frames(20)
 	app:click(`{PAGE} >> role:button "Remove"`)
 	app:frames(20)
@@ -1039,7 +1068,7 @@ test("your photo shows at both sidebars' feet once chosen, and goes when removed
 end)
 
 test("a photo the edge won't take says why, and the dialog stays to try another", function()
-	local app = open("Account")
+	local app = open("Profile")
 	app:click(`{PAGE} >> role:button "Change"`)
 	app:frames(10)
 	app:set_state("settings_stub_photo_word", "too_large")

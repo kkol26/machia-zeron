@@ -27,6 +27,7 @@ local mcp_page = require("@app/screens/settings/mcp")
 local devices = require("@app/screens/settings/devices")
 local projects_page = require("@app/screens/settings/projects")
 local tasks_page = require("@app/screens/settings/tasks")
+local code = require("@app/screens/settings/code")
 local files = require("@app/screens/settings/files")
 local browser = require("@app/screens/settings/browser")
 local browser_history = require("@app/screens/settings/browser_history")
@@ -65,34 +66,26 @@ local function add(m: Module, icon: string, group: string, private: boolean?)
 	}
 end
 
-add(general, "settings-minimalistic", "Personal")
-add(appearance, "tuning", "Personal")
-add(activity_page, "inbox", "Personal")
-add(notifications, "bell", "Personal")
-add(voice, "microphone", "Personal")
-add(files, "folder", "Personal")
-add(shortcuts, "keyboard", "Personal")
-add(appshots, "gallery", "Personal")
-add(profile, "user-rounded", "Personal")
--- The panel's browser, under a heading of its own (room for what it grows:
--- site data, permissions, downloads).
-add(browser, "global", "Browser")
-add(browser_history, "clock-circle", "Browser")
-add(providers, "widget", "Devices")
-add(mcp_page, "remote-server", "Devices", true)
-add(devices, "laptop", "Devices")
-add(projects_page, "folder-with-files", "Devices")
-add(tasks_page, "checklist", "Devices")
-add(members, "users-group-rounded", "Organization")
--- Last, under Zeron's own heading (the shipping app's About and its
--- updates, in its app menu): after everything, Archived too.
-settings.add {
-	id = about.ID,
-	title = about.TITLE,
-	icon = "info-square",
-	group = "Zeron",
-	view = about.view,
-}
+add(general, "settings-minimalistic", "App")
+add(appearance, "tuning", "App")
+add(activity_page, "inbox", "App")
+add(notifications, "bell", "App")
+add(voice, "microphone", "App")
+add(shortcuts, "keyboard", "App")
+add(appshots, "gallery", "App")
+add({ ID = about.ID, TITLE = "About", view = about.view }, "info-square", "App")
+add(providers, "widget", "Agents")
+add(devices, "laptop", "Agents")
+add(code.autonomy, "tuning", "Agents")
+add(mcp_page, "remote-server", "Agents", true)
+add(browser, "global", "Agents")
+add(browser_history, "clock-circle", "Agents")
+add(projects_page, "folder-with-files", "Code")
+add(files, "folder", "Code")
+add(tasks_page, "checklist", "Code")
+add(code.git, "git-branch", "Code")
+add({ ID = profile.ID, TITLE = "Profile", view = profile.view }, "user-rounded", "Account")
+add(members, "users-group-rounded", "Account")
 
 -- Cloud and Billing, only while the account has Cloud (the shipping app's
 -- `cloud_offered`): listed ahead of Zeron's own, and found by the search
@@ -102,8 +95,8 @@ settings.extra("cloud", function(): { any }
 		return {}
 	end
 	return {
-		{ id = cloud_page.ID, title = cloud_page.TITLE, icon = "cloud", group = "Cloud", view = cloud_page.view, private = true },
-		{ id = billing_page.ID, title = billing_page.TITLE, icon = "wallet", group = "Cloud", view = billing_page.view, private = true },
+		{ id = cloud_page.ID, title = cloud_page.TITLE, icon = "cloud", group = "Agents", view = cloud_page.view, private = true },
+		{ id = billing_page.ID, title = billing_page.TITLE, icon = "wallet", group = "Account", view = billing_page.view, private = true },
 	}
 end)
 ui.effect(function()

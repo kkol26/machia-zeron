@@ -66,6 +66,142 @@ local function open_files_tab(app: any)
 	app:frames(30)
 end
 
+test("chat summary opens in the tools pane with context, tasks and produced artifacts", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1500, 900)
+	app:set_state("fixture.chats", { b1 = {
+		session = {
+			id = "b1", state = "ready", title = "Ship the release", project = "borealis", device = "box", harness = "claude-code",
+			context_tokens = 52000, context_window = 200000,
+			todos = { { id = "todo0", text = "Prepare the release brief", state = "done" } },
+			tasks = { { id = "process1", kind = "process", name = "Watch package build" } },
+		},
+		messages = {
+			{ id = "request", role = "user", text = "Prepare the release brief.", attachments = {
+				{ kind = "file", name = "release-checklist.md" },
+			} },
+			{ id = "result", role = "assistant", text = "The release brief is ready." },
+		},
+		context_report = {
+			totalTokens = 52000, maxTokens = 200000, isAutoCompactEnabled = true, autoCompactThreshold = 180000,
+			categories = {
+				{ id = "messages", name = "Messages", tokens = 46000, kind = "used" },
+				{ id = "mcp_tools", name = "MCP tools", tokens = 6000, kind = "used" },
+				{ id = "autocompact_buffer", name = "Auto-compaction buffer", tokens = 20000, kind = "buffer" },
+				{ id = "free_space", name = "Free space", tokens = 128000, kind = "free" },
+			},
+			mcpTools = { { name = "check_release", serverName = "Build", tokens = 6000, isLoaded = true } },
+		},
+	} })
+	app:set_state("tasks.project_pools", { borealis = { tasks = {
+		{ id = "board1", title = "Audit release checks", originChatId = "b1", status = { kind = "failed" } },
+		{ id = "board2", title = "Another chat's task", originChatId = "b2", status = { kind = "inProgress" } },
+		{ id = "board3", title = "Ship final changelog", originChatId = "b1", status = { kind = "completed" } },
+		{ id = "board4", title = "Verify Windows installer", originChatId = "b1", status = { kind = "inProgress" } },
+		{ id = "board5", title = "Queue smoke test run", originChatId = "b1", status = { kind = "queued" } },
+	} } })
+	app:set_state("chat.subagents", { { ref = "agent1", title = "Verify the checklist", status = "done" } })
+	app:frames(30)
+	show_chat(app, "Write the docs")
+	app:click("#chat-header-project-switcher")
+	expect(app:wait('role:option "Borealis"', { timeout_ms = 3000 })).to_be(true)
+	app:click('role:option "Borealis"')
+	expect(app:wait('#page-title >> "Ship the release"', { timeout_ms = 3000 })).to_be(true)
+	app:click("#chat-header-environment")
+	expect(app:wait("#workspace-summary-details", { timeout_ms = 3000 })).to_be(true)
+	app:frames(20)
+	expect(app:has('#workspace-summary-branch >> "No ref"')).to_be(true)
+	expect(app:has('#workspace-summary-changes >> "Code changes"')).to_be(true)
+	expect(app:has("#workspace-summary-context-usage")).to_be(false)
+	app:click('role:button "Context"')
+	expect(app:wait('#workspace-summary-context-usage >> "52,000 / 200,000 tokens"', { timeout_ms = 3000 })).to_be(true)
+	expect(app:wait('#workspace-summary-context-usage >> "Auto-compact at 180,000 tokens"', { timeout_ms = 3000 })).to_be(true)
+	expect(app:has('#workspace-summary-context-usage >> "23.0%"')).to_be(true)
+	expect(app:has('#workspace-summary-context-usage >> "128,000"')).to_be(true)
+	expect(app:has('#workspace-summary-details >> "release-checklist.md"')).to_be(true)
+	app:click('#workspace-summary-details >> role:button "Loaded MCP tools"')
+	expect(app:wait('#workspace-summary-details >> "Build · check_release"', { timeout_ms = 3000 })).to_be(true)
+	app:click('role:button "Context"')
+	expect(app:has("#workspace-summary-context-usage")).to_be(false)
+	for _, pair in {
+		{ "Tasks", "Prepare the release brief" }, { "Project tasks", "Audit release checks" },
+		{ "Subagents", "Verify the checklist" }, { "Background tasks", "Watch package build" },
+	} do
+		local selector = `#workspace-summary-details >> role:button "{pair[1]}"`
+		app:click(selector)
+		expect(app:has(`#workspace-summary-details >> "{pair[2]}"`)).to_be(true)
+		app:click(selector)
+	end
+	expect(app:has('#workspace-summary-details >> "Project brief"')).to_be(true)
+	expect(app:has('#workspace-summary-details >> role:button "Latest reply"')).to_be(false)
+	expect(app:has('#workspace-summary-details >> "Another chat\'s task"')).to_be(false)
+	expect(app:has('#workspace-summary-details >> "Release source notes"')).to_be(false)
+	app:key("Escape")
+
+	app:click("#chat-header-split")
+	expect(app:wait("#panel-open-summary", { timeout_ms = 3000 })).to_be(true)
+	app:frames(30)
+	app:click("#panel-open-summary")
+	expect(app:wait('#chat-summary-view >> "Project brief"', { timeout_ms = 3000 })).to_be(true)
+	expect(app:has('#chat-summary-view >> "Prepare the release brief"')).to_be(true)
+	expect(app:has('#chat-summary-view >> "Watch package build"')).to_be(true)
+	expect(app:has('#chat-summary-view >> "Audit release checks"')).to_be(true)
+	expect(app:has('#chat-summary-view >> "Ship final changelog"')).to_be(true)
+	expect(app:has('#chat-summary-view >> "Verify Windows installer"')).to_be(true)
+	expect(app:has('#chat-summary-view >> "Queue smoke test run"')).to_be(true)
+	expect(app:has('#chat-summary-view >> "Verify the checklist"')).to_be(true)
+	expect(app:has('#chat-summary-view >> role:button "Latest reply"')).to_be(false)
+	expect(app:has('#chat-summary-view >> "Research notes"')).to_be(false)
+	expect(app:has('#chat-summary-view >> "Another chat\'s task"')).to_be(false)
+	app:click('#chat-summary-view >> #summary-project-task-board1')
+	expect(app:wait('#panel-strip >> role:tab "Tasks"', { timeout_ms = 3000 })).to_be(true)
+	expect(app:wait('#chat-tasks-pane >> "Audit release checks"', { timeout_ms = 3000 })).to_be(true)
+	app:click('#panel-strip >> role:tab "Summary"')
+	app:click("#summary-artifact-brief")
+	expect(app:wait('#panel-strip >> role:tab "Project brief"', { timeout_ms = 3000 })).to_be(true)
+	expect(app:wait('#library-artifact-preview >> "Release snapshot contents"', { timeout_ms = 3000 })).to_be(true)
+	expect(app:state("fixture_opened_artifact")).to_be("")
+	app:click('#panel-strip >> role:tab "Summary"')
+	app:click('#chat-summary-view >> #workspace-summary-changes')
+	expect(app:wait('#panel-strip >> role:tab "Changes"', { timeout_ms = 3000 })).to_be(true)
+	app:click("#chat-header-environment")
+	app:click("#workspace-summary-details >> #summary-artifact-brief")
+	expect(app:wait('#library-artifact-preview >> "Release snapshot contents"', { timeout_ms = 3000 })).to_be(true)
+	expect(app:has("#workspace-summary-details")).to_be(false)
+	app:click("#chat-header-environment")
+	expect(app:wait("#workspace-summary-details", { timeout_ms = 3000 })).to_be(true)
+	app:click('#workspace-summary-details >> role:button "Project tasks"')
+	app:click("#workspace-summary-details >> #summary-project-task-board3")
+	expect(app:wait('#chat-tasks-pane >> "Ship final changelog"', { timeout_ms = 3000 })).to_be(true)
+	expect(app:has("#workspace-summary-details")).to_be(false)
+	expect(app:state("fixture_opened_artifact")).to_be("")
+	local count = 0
+	for _, tab in app:state("panel_sessions")["chat:b1"].tabs do
+		if tab.artifact == "brief" then count += 1 end
+	end
+	expect(count).to_be(1)
+	local chats = table.clone(app:state("fixture.chats"))
+	chats.b1 = table.clone(chats.b1)
+	chats.b1.session = table.clone(chats.b1.session)
+	chats.b1.session.harness = "codex"
+	chats.b1.session.context_call = { input = 50000, cachedInput = 20000, output = 2000, reasoningOutput = 1500 }
+	app:set_state("fixture.chats", chats)
+	app:frames(10)
+	app:click("#chat-header-environment")
+	app:click('#workspace-summary-details >> role:button "Context"')
+	expect(app:wait('#workspace-summary-context-usage >> "148,000"', { timeout_ms = 3000 })).to_be(true)
+	local breakdown = "#workspace-summary-context-usage"
+	for _, value in { "Cached input", "20,000", "Uncached input", "30,000", "Reasoning", "1,500", "Other output", "500" } do
+		expect(app:has(`{breakdown} >> "{value}"`)).to_be(true)
+	end
+	expect(app:has(`{breakdown} >> "Showing the recorded totals for this chat."`)).to_be(false)
+	chats.b1.session.context_call = nil
+	app:set_state("fixture.chats", chats)
+	expect(app:wait(`{breakdown} >> "Showing the recorded totals for this chat."`, { timeout_ms = 3000 })).to_be(true)
+	expect(app:has(`{breakdown} >> "Cached input"`)).to_be(false)
+	expect(app:error()).to_be_nil()
+end)
+
 test("the workspace chat header separates the transcript and shows model and workspace actions", function()
 	local app = mount("shell_fixture.luau")
 	app:resize(1320, 900)

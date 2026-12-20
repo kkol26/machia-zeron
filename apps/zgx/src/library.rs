@@ -5,6 +5,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
     fs,
+    io::Read,
     path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
@@ -20,6 +21,8 @@ use zgx_script::{ScriptHost, Shared, Value};
 use crate::{chat, engine};
 
 const MAX_BYTES: usize = 32 * 1024 * 1024;
+const MAX_PREVIEW_TEXT: u64 = 8 * 1024 * 1024;
+const MAX_PREVIEW_HTML: usize = 256 * 1024;
 
 pub(crate) struct Chat {
     pub id: String,
@@ -111,6 +114,12 @@ pub fn install(host: &ScriptHost) {
         let root = active_root().await?;
         work(move || open(&root, &id)).await?;
         Ok(Value::Nil)
+    });
+    host.async_action("library.preview", |arg| async move {
+        let id = crate::auth::text(arg.field("id").unwrap_or(&Value::Nil));
+        let root = active_root().await?;
+        let doc = work(move || preview(&root, &id)).await?;
+        Ok(chat::json_value(doc))
     });
 }
 
@@ -601,6 +610,57 @@ fn open(root: &Path, id: &str) -> Result<(), String> {
     open::that_detached(path).map_err(|e| e.to_string())
 }
 
+fn preview(root: &Path, id: &str) -> Result<Json, String> {
+    let (item, file) = lookup(root, id)?;
+    let file = file.ok_or("Artifact file is unavailable")?;
+    let directory = root.join("files").canonicalize().map_err(|e| e.to_string())?;
+    let path = directory.join(file).canonicalize().map_err(|e| e.to_string())?;
+    if path.parent() != Some(directory.as_path()) || !path.is_file() {
+        return Err("Artifact file is unavailable".to_owned());
+    }
+    let name = item["filename"].as_str().or_else(|| item["name"].as_str()).unwrap_or("Artifact");
+    let size = path.metadata().map_err(|e| e.to_string())?.len();
+    let ext = extension(&path.to_string_lossy());
+    let mut doc = json!({ "path": name, "state": "ready", "size": size });
+    match ext.as_str() {
+        "png" | "jpeg" | "jpg" | "webp" | "gif" | "bmp" | "avif" => doc["image"] = json!(path),
+        "pdf" => {
+            let mut signature = [0; 5];
+            if fs::File::open(&path).and_then(|mut file| file.read_exact(&mut signature)).is_ok()
+                && &signature == b"%PDF-"
+                && let Ok(url) = url::Url::from_file_path(&path)
+            {
+                doc["pdf"] = json!(url.as_str());
+            } else {
+                doc["state"] = json!("binary");
+            }
+        }
+        _ if size > MAX_PREVIEW_TEXT => doc["state"] = json!("large"),
+        _ => {
+            let mut bytes = Vec::new();
+            fs::File::open(&path)
+                .and_then(|file| file.take(MAX_PREVIEW_TEXT + 1).read_to_end(&mut bytes))
+                .map_err(|e| e.to_string())?;
+            if bytes.len() as u64 > MAX_PREVIEW_TEXT {
+                doc["state"] = json!("large");
+            } else if let Ok(text) = std::str::from_utf8(&bytes)
+                && !text.chars().any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
+            {
+                let text = text.trim_start_matches('\u{feff}');
+                let field = if matches!(ext.as_str(), "html" | "htm") && text.len() <= MAX_PREVIEW_HTML {
+                    "html"
+                } else {
+                    "text"
+                };
+                doc[field] = json!(text);
+            } else {
+                doc["state"] = json!("binary");
+            }
+        }
+    }
+    Ok(doc)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -667,6 +727,9 @@ mod tests {
         assert!(!save(&root, candidate(), Some(bytes)).unwrap());
 
         fs::remove_file(original).unwrap();
+        let doc = preview(&root, &id).unwrap();
+        assert_eq!(doc["path"], "draft.txt");
+        assert_eq!(doc["text"], "Original draft");
         let (item, file) = lookup(&root, &id).unwrap();
         assert_eq!(item["chat_title"], "Release planning");
         assert_eq!(
@@ -679,5 +742,30 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn previews_supported_snapshots_and_keeps_unsupported_files_binary() {
+        let folder = tempfile::tempdir().unwrap();
+        let chat = source_chat();
+        for (name, bytes, field) in [
+            ("mockup.html", b"<p>Mockup</p>".as_slice(), "html"),
+            ("report.pdf", b"%PDF-1.7".as_slice(), "pdf"),
+            ("report.docx", b"PK\0package".as_slice(), "binary"),
+            ("renamed.pdf", b"<p>Fake PDF</p>".as_slice(), "binary"),
+        ] {
+            let entry = json!({ "id": name, "role": "assistant", "parts": [
+                { "kind": "text", "text": format!("[Open]({name})") }
+            ] });
+            let candidate = artifacts(&chat, &entry).pop().unwrap();
+            let id = candidate.artifact.id.clone();
+            assert!(save(folder.path(), candidate, Some(bytes.to_vec())).unwrap());
+            let doc = preview(folder.path(), &id).unwrap();
+            if field == "binary" {
+                assert_eq!(doc["state"], "binary");
+            } else {
+                assert!(doc[field].is_string(), "{name}: {doc}");
+            }
+        }
     }
 }

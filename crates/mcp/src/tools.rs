@@ -154,7 +154,7 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "create_chat",
-            description: "Create a child of your chat to delegate work to (kind subagent, the default when you speak from a chat or pass parent: listed under that chat's Subagents and in its transcript's subagent block), a side chat (kind side: only when the person should treat it as a side conversation of their own), or a standalone session (kind chat, no parent). Any connected provider works (see list_harnesses), whichever provider you run on. Delegation is one level deep: a chat that has a parent cannot create chats. With cloud, the chat runs on a Cloud machine of its own (any built-in agent), from a Cloud chat or a project with a GitHub repository. Select a project and/or device; catalogs are validated on that host. Optionally send a first prompt and wait for the reply. For parallel delegation use create_chats, or launch with wait=false and wait only after all chats have started.",
+            description: "Create a child of your chat to delegate work to (kind subagent, the default when you speak from a chat or pass parent: listed under that chat's Subagents and in its transcript's subagent block), a side chat (kind side: only when the person should treat it as a side conversation of their own), or a standalone session (kind chat, no parent). Any connected provider works (see list_harnesses), whichever provider you run on. Subagents may delegate to their own subagents. With cloud, the chat runs on a Cloud machine of its own (any built-in agent), from a Cloud chat or a project with a GitHub repository. Select a project and/or device; catalogs are validated on that host. Optionally send a first prompt and wait for the reply. For parallel delegation use create_chats, or launch with wait=false and wait only after all chats have started.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1243,8 +1243,6 @@ impl Tools {
             (_, true) => ChatKind::Subagent,
         };
 
-        // Delegation is one level deep: a chat that has a parent never
-        // creates chats, and a new chat's parent is a top-level chat.
         // The calling chat's sandbox and access cap the new one's: a
         // supervised or sandboxed agent must not hand its work to one that
         // asks nothing (the engine caps it again: rpc/agent_gate.rs).
@@ -1255,10 +1253,14 @@ impl Tools {
             && !zeron_proto::voice::is_orchestrator_chat(origin)
         {
             let origin = self.zeron.resolve_chat(origin).await?;
-            anyhow::ensure!(
-                origin.parent_chat_id.is_none(),
-                "A delegated chat can't create chats of its own. Do the work in this chat, or ask the chat that started you."
-            );
+            if origin.parent_chat_id.is_some() {
+                anyhow::ensure!(
+                    origin.child_kind == Some(zeron_proto::ChildKind::Subagent)
+                        && kind == ChatKind::Subagent
+                        && parent_chat_id.as_deref() == Some(origin.id.as_str()),
+                    "A child chat may only create its own subagents."
+                );
+            }
             if let Some(config) = &origin.config {
                 ceiling = config.access;
                 sandbox_ceiling = config.sandbox;
@@ -1266,12 +1268,7 @@ impl Tools {
             own = Some(origin);
         }
         if let Some(parent) = parent_chat_id.as_deref() {
-            let parent = self.zeron.resolve_chat(parent).await?;
-            anyhow::ensure!(
-                parent.parent_chat_id.is_none(),
-                "{} is itself a delegated chat: only top-level chats have side chats.",
-                parent.title.as_deref().unwrap_or(&parent.id)
-            );
+            self.zeron.resolve_chat(parent).await?;
         }
         let (space, device_id) = self
             .zeron
@@ -1281,7 +1278,7 @@ impl Tools {
         // subagent of the agent's own would: an empty folder of its own has
         // none of what it was asked about.
         let inherited = own
-            .filter(|_| kind == ChatKind::Subagent && self.delegation() == Delegation::Parent)
+            .filter(|_| kind == ChatKind::Subagent)
             .filter(|own| {
                 args.project.is_none() && !args.cloud && own.device_id == device_id && parent_chat_id.as_deref() == Some(own.id.as_str())
             });
@@ -2243,6 +2240,7 @@ mod tests {
                     {
                         "id": "chat-beta-2", "deviceId": if self.beta_remote { "dev-remote" } else { "dev-local" }, "title": "Beta",
                         "parentChatId": self.beta_parent,
+                        "childKind": if self.beta_parent.is_some() { Some("subagent") } else { None },
                         "archived": false, "spaceId": "space-1",
                         "createdAt": "2026-09-02T00:00:00Z"
                     }
@@ -3235,63 +3233,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn delegation_is_one_level_deep() {
+    async fn subagents_can_delegate_to_their_own_children() {
         let world = Arc::new(World {
             beta_parent: Some("chat-alpha-1".into()),
             deep: true,
             ..Default::default()
         });
-        // A top-level chat delegates.
-        let created = tools(world.clone(), origin("chat-alpha-1"))
-            .call("create_chat", json!({}))
-            .await
-            .unwrap();
-        assert_eq!(created["parentChatId"], "chat-alpha-1");
-        // A chat that has a parent creates nothing: no side chat, no
-        // standalone chat, no child of another chat.
-        for (from, args) in [
-            ("chat-beta-2", json!({})),
-            ("chat-beta-2", json!({"kind":"chat"})),
-            ("chat-beta-2", json!({"parent":"Alpha"})),
-            ("chat-delta-4", json!({})),
-        ] {
-            let refused = tools(world.clone(), origin(from))
-                .call("create_chat", args)
-                .await
-                .unwrap_err();
-            assert!(
-                refused.contains("can't create chats of its own"),
-                "{refused}"
-            );
+        let child = tools(world.clone(), origin("chat-beta-2"));
+        let created = child.call("create_chat", json!({})).await.unwrap();
+        assert_eq!(created["parentChatId"], "chat-beta-2");
+        for args in [json!({"kind":"chat"}), json!({"parent":"Alpha"})] {
+            assert!(child.call("create_chat", args).await.unwrap_err().contains("only create its own subagents"));
         }
+    }
 
-        // Naming a delegate as the parent is refused too, and the batch form
-        // reports it per item.
-        let root = tools(world.clone(), Origin::default());
-        assert!(
-            root.call("create_chat", json!({"parent":"Beta"}))
-                .await
-                .unwrap_err()
-                .contains("itself a delegated chat")
-        );
-        let batch = root
-            .call(
-                "create_chats",
-                json!({"requests":[{"parent":"Beta"}, {"parent":"Alpha"}]}),
-            )
-            .await
-            .unwrap();
-        let results = batch["results"].as_array().unwrap();
-        assert_eq!(results[0]["isError"], true);
-        assert_ne!(results[1]["isError"], true);
-        assert!(
-            world
-                .writes
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|(_, w)| w["parentChatId"] != "chat-beta-2")
-        );
+    #[tokio::test]
+    async fn nested_delegation_registers_a_background_task_in_the_workers_worktree() {
+        let world = Arc::new(World {
+            extra_chats: vec![json!({
+                "id": "task-worker", "deviceId": "dev-local", "title": "Worker",
+                "parentChatId": "chat-alpha-1", "childKind": "subagent", "archived": false,
+                "spaceId": "space-1", "cwd": "/repo/task-worktree", "createdAt": "2026-09-01T00:00:00Z",
+                "config": { "harness": "claude-code", "sandbox": "workspace-write", "access": "supervised" }
+            })],
+            ..Default::default()
+        });
+        let child = tools(world.clone(), Origin {
+            chat_id: Some("task-worker".into()), device_id: Some("dev-local".into()),
+            delegation: Delegation::Child, ..Default::default()
+        });
+        let result = child.call("create_chat", json!({"prompt":"Investigate"})).await.unwrap();
+        assert_eq!(result["status"], "running");
+        let writes = world.writes.lock().unwrap();
+        let created = writes.iter().find(|(_, p)| p["op"] == "createChat").unwrap();
+        assert_eq!(created.1["parentChatId"], "task-worker");
+        assert_eq!(created.1["cwd"], "/repo/task-worktree");
+        assert_eq!(created.1["config"]["access"], "supervised");
+        let registered = writes.iter().find(|(m, _)| m == methods::REGISTER_DELEGATED_TASK).unwrap();
+        assert_eq!(registered.1["chatId"], "task-worker");
     }
 
     #[tokio::test]
@@ -3405,8 +3384,8 @@ mod tests {
         assert_eq!(created["deviceId"], "dev-remote");
         assert_eq!(created["harness"], "codex");
         assert!(created.get("warning").is_none(), "{created}");
-        // Delegates create nothing, whatever the kind or host; the batch
-        // form reports it per item.
+        // Delegates cannot create side or standalone chats or assign work
+        // under a different parent, including on a remote host.
         for from in ["chat-beta-2", "chat-delta-4"] {
             let batch = tools(world.clone(), origin(from))
                 .call(
@@ -3425,7 +3404,7 @@ mod tests {
                     result["error"]
                         .as_str()
                         .unwrap()
-                        .contains("can't create chats of its own"),
+                        .contains("only create its own subagents"),
                     "{result}"
                 );
             }

@@ -177,6 +177,7 @@ export type Props = {
 	-- (`at`: where its composer starts instead of the session's place.)
 	new_side_chat: ((session: string, at: { project: string?, device: string? }?) -> ())?,
 	fork: ((session: string) -> ())?,
+	open_summary: (() -> ())?,
 	side: ((session: string) -> { any })?,
 	subagents: (() -> { any })?,
 	open_side: ((session: string, child: any) -> ())?,
@@ -248,7 +249,10 @@ local function info(sid: string, prefix: string?, hide_place: boolean?): Node
 		PanelHome.Row {
 			id = id("branch"),
 			icon = "git-branch",
-			label = branch,
+			label = function(): string
+				local name = branch()
+				return if name == "" then locale.s("ds.composer.branch.no_ref") else name
+			end,
 			tooltip = if prefix then workspace_path else branch,
 			-- Plugins' part of the row (the Git plugin's +N −M), after its
 			-- name: a slot no plugin can offer, under Zeron's own name, given
@@ -265,7 +269,7 @@ local function info(sid: string, prefix: string?, hide_place: boolean?): Node
 		-- request), given the branch: no room of its own while empty
 		-- (a row added brings its own gap over it), so nothing moves.
 		ui.column {
-			id = id("details"),
+			id = id(if prefix then "plugin-details" else "details"),
 			w_full = true,
 			provide = { panel_details = branch_info },
 			ui.slot("zeron.panel.details", { w_full = true }),
@@ -356,7 +360,7 @@ local function info(sid: string, prefix: string?, hide_place: boolean?): Node
 				return if p and workspace_path() ~= p.path then "Worktree" else "Local checkout"
 			end,
 		}) else nil,
-		ui.show(has_branch, branch_block),
+		ui.show(function() return prefix ~= nil or has_branch() end, branch_block),
 	}
 end
 
@@ -1294,6 +1298,16 @@ M.Page = ui.component(function(props: Props): Node
 	for _, c in choices do
 		letters[c.key] = c.run
 		table.insert(rows, PanelHome.Choice { id = c.id, icon = c.icon, label = locale.t(c.label), key = c.key, on_click = c.run })
+	end
+	if props.open_summary then
+		local before_fork = choices[#choices].id == "panel-open-fork"
+		table.insert(rows, if before_fork then #rows else #rows + 1, PanelHome.Row {
+			id = "panel-open-summary",
+			icon = "document",
+			label = locale.t("panel.empty.summary"),
+			on_click = props.open_summary,
+			trail = Icon { name = "alt-arrow-right", size = 12, color = "$text.tertiary" },
+		})
 	end
 	-- Its letters heard while it's here (one home at a time: the last made).
 	local mine: Live = {

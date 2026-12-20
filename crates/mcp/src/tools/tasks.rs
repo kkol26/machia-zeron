@@ -39,6 +39,7 @@ pub(super) fn catalog() -> Vec<ToolDef> {
                         "type": "string",
                         "description": "Target project id (defaults to the current chat's project/repository)."
                     },
+                    "draft_only": { "type": "boolean", "description": "Set true for planning requests. Never start workers even when automatic queuing is enabled." },
                     "title": {
                         "type": "string",
                         "description": "Optional summary title for this proposal batch."
@@ -190,6 +191,8 @@ pub(super) fn catalog() -> Vec<ToolDef> {
 
 #[derive(Debug, Deserialize)]
 struct ProposeSubtasksArgs {
+    #[serde(default)]
+    draft_only: bool,
     project_id: Option<String>,
     title: Option<String>,
     tasks: Vec<ProposedTaskArg>,
@@ -336,6 +339,7 @@ impl Tools {
                                 harness,
                                 model: t.model.clone().unwrap_or_default(),
                                 effort: None,
+                                fast: None,
                                 device_target: None,
                             },
                             reviewer: None,
@@ -369,6 +373,7 @@ impl Tools {
                 json!({
                     "projectId": project_id,
                     "originChatId": origin_chat_id,
+                    "draftOnly": args.draft_only,
                     "title": args.title,
                     "tasks": items,
                 }),

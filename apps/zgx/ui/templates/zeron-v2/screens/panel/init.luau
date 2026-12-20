@@ -247,6 +247,11 @@ local function set_panel(on: boolean)
 	end
 end
 
+function M.open_artifact(chat: string, artifact: state.Artifact)
+	state.open_artifact(`chat:{chat}`, artifact)
+	set_panel(true)
+end
+
 -- ⌘E / ⌘J (the shipping app's: Files, the terminal): the panel showing a tab
 -- of `kind` in front closes; else it opens on one (the first of that kind,
 -- or a new one). Whether it acted.
@@ -745,7 +750,7 @@ M.Panel = ui.component(function(props: Props): Node
 					end
 					return ui.image { src = path, w = 14, h = 14, fit = "contain", rounded = "$radius.sm" }
 				end)
-			elseif tab.kind == "plugin" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
+			elseif tab.kind == "plugin" or tab.kind == "chat_summary" or tab.kind == "artifact" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
 			elseif (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then Icon { name = Lanes.icon(tab) :: any, size = 14 }
 			else ui.presence(function(): string
 				-- (A file tab's file by its name; none yet, "": by the file,
@@ -1232,6 +1237,7 @@ M.Panel = ui.component(function(props: Props): Node
 			open_kind = function(kind: string)
 				open_kind(kind :: state.Kind)
 			end,
+			open_summary = if sid then function() state.open_summary(k, sid) end else nil,
 			open_plugin_tab = function(session_id: string, tab: { [string]: any })
 				M.open_plugin_tab(session_id, tab)
 			end,
@@ -1260,6 +1266,20 @@ M.Panel = ui.component(function(props: Props): Node
 	-- tab is another view; each keeps its state outside, so coming back
 	-- finds it as it was).
 	local function body(k: string, tab: Tab): Node
+		if tab.kind == "chat_summary" and tab.chat then
+			local chat = tab.chat
+			return require("@app/screens/shell/workspace_summary")(chat, function() end, nil, nil, {
+				open_changes = function()
+					M.open_plugin_tab(chat, { plugin = "git", kind = "git-changes", title = "Changes", icon = "file-diff",
+						data = { session = chat } })
+				end,
+				open_lane = function(lane: any) M.open_lane_tab(chat, lane) end,
+				open_artifact = function(item: state.Artifact) state.open_artifact(k, item) end,
+			})
+		end
+		if tab.kind == "artifact" and tab.artifact then
+			return require("@app/screens/shell/library").Preview(tab.artifact, tab.title or tab.artifact)
+		end
 		if (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then
 			return Lanes.Tab { tab = tab }
 		end

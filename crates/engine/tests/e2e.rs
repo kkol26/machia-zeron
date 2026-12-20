@@ -3066,6 +3066,7 @@ async fn context_usage_settles_after_done_without_reopening_the_turn() {
                 AgentEvent::ContextUsage {
                     tokens: Some(64000),
                     window: Some(200000),
+                    last_call: None,
                 },
                 done(DoneStatus::Completed),
                 AgentEvent::Subagent {
@@ -3073,11 +3074,13 @@ async fn context_usage_settles_after_done_without_reopening_the_turn() {
                     event: Box::new(AgentEvent::ContextUsage {
                         tokens: Some(999999),
                         window: Some(1000000),
+                        last_call: None,
                     }),
                 },
                 AgentEvent::ContextUsage {
                     tokens: Some(0),
                     window: None,
+                    last_call: None,
                 },
             ],
             step_delay: Duration::from_millis(20),
@@ -3107,7 +3110,8 @@ async fn context_usage_settles_after_done_without_reopening_the_turn() {
         handle.doc().context_usage(),
         Some(zeron_proto::ContextUsage {
             tokens: Some(0),
-            window: Some(200000)
+            window: Some(200000),
+            last_call: None,
         })
     );
     assert_eq!(

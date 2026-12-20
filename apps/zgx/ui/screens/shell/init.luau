@@ -553,7 +553,6 @@ return function(): Node
 							fade_overflow = true,
 							ui.column {
 								w_full = true,
-								max_w = 1040,
 								p = "$space.6",
 								SdlcMatrix.MatrixView {
 									scope = "project",

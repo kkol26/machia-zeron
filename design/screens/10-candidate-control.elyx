@@ -1,0 +1,173 @@
+use "../../apps/zgx/fonts/Geist.ttf"
+use "../../apps/zgx/fonts/Geist-SemiBold.ttf"
+import "./theme.elyx" as theme
+import "../../apps/zgx/ui/assets/icons/ui/git-commit.svg" as svggitcommit
+import "../../apps/zgx/ui/assets/icons/ui/git-branch.svg" as svggitbranch
+import "../../apps/zgx/ui/assets/icons/ui/status-working.svg" as svgstatusworking
+import "../../apps/zgx/ui/assets/icons/ui/clock-circle.svg" as svgclockcircle
+import "../../apps/zgx/ui/assets/icons/ui/info-circle.svg" as svginfocircle
+import "../../apps/zgx/ui/assets/icons/ui/refresh.svg" as svgrefresh
+import "../../apps/zgx/ui/assets/icons/ui/close-circle.svg" as svgclosecircle
+import "../../apps/zgx/ui/assets/icons/ui/restart.svg" as svgrestart
+import "../../apps/zgx/ui/assets/icons/ui/wifi-off.svg" as svgwifioff
+
+export ready = frame {
+  left: 0px, top: 0px, width: 480px, height: 195px, fill: theme.colors.card,
+  children: [label1, glyph2, label3, glyph4, label5, surface6, glyph7, label8, surface9, label10],
+  label1 = text {left: 18px, top: 17px, contents: "Candidate 2", font-size: 15, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph2 = asset {left: 18px, top: 52px, width: 16px, height: 16px, contents: svggitcommit, fill: theme.colors.muted},
+  label3 = text {left: 41px, top: 51px, contents: "83bd104", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph4 = asset {left: 242px, top: 52px, width: 16px, height: 16px, contents: svggitbranch, fill: theme.colors.muted},
+  label5 = text {left: 265px, top: 51px, contents: "main  ·  e314021", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface6 = frame {left: 18px, top: 87px, width: 444px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph7 = asset {left: 18px, top: 107px, width: 16px, height: 16px, contents: svggitcommit, fill: theme.colors.muted},
+  label8 = text {left: 41px, top: 106px, contents: "Choose this result for A. B will still wait for main.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface9 = frame {left: 18px, top: 145px, width: 137px, height: 32px, fill: theme.colors.primary, corner-radius: 6px},
+  label10 = text {left: 30px, top: 153px, contents: "Select candidate", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.onPrimary}
+}
+
+export saving = frame {
+  left: 0px, top: 480px, width: 480px, height: 145px, fill: theme.colors.card,
+  children: [label11, glyph12, label13, glyph14, label15, surface16, glyph17, label18],
+  label11 = text {left: 18px, top: 17px, contents: "Candidate 2", font-size: 15, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph12 = asset {left: 18px, top: 52px, width: 16px, height: 16px, contents: svggitcommit, fill: theme.colors.muted},
+  label13 = text {left: 41px, top: 51px, contents: "83bd104", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph14 = asset {left: 242px, top: 52px, width: 16px, height: 16px, contents: svggitbranch, fill: theme.colors.muted},
+  label15 = text {left: 265px, top: 51px, contents: "main  ·  e314021", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface16 = frame {left: 18px, top: 87px, width: 444px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph17 = asset {left: 18px, top: 107px, width: 16px, height: 16px, contents: svgstatusworking, fill: theme.colors.muted},
+  label18 = text {left: 41px, top: 106px, contents: "Saving selection…", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted}
+}
+
+export selected = frame {
+  left: 0px, top: 960px, width: 480px, height: 145px, fill: theme.colors.card,
+  children: [label19, surface20, label21, glyph22, label23, glyph24, label25, surface26, glyph27, label28],
+  label19 = text {left: 18px, top: 17px, contents: "Candidate 2", font-size: 15, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  surface20 = frame {left: 379px, top: 15px, width: 67.6px, height: 23px, fill: #383046, corner-radius: 5px},
+  label21 = text {left: 388px, top: 19px, contents: "Selected", font-size: 11, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.selected},
+  glyph22 = asset {left: 18px, top: 52px, width: 16px, height: 16px, contents: svggitcommit, fill: theme.colors.muted},
+  label23 = text {left: 41px, top: 51px, contents: "83bd104", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph24 = asset {left: 242px, top: 52px, width: 16px, height: 16px, contents: svggitbranch, fill: theme.colors.muted},
+  label25 = text {left: 265px, top: 51px, contents: "main  ·  e314021", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface26 = frame {left: 18px, top: 87px, width: 444px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph27 = asset {left: 18px, top: 107px, width: 16px, height: 16px, contents: svgclockcircle, fill: theme.colors.waiting},
+  label28 = text {left: 41px, top: 106px, contents: "Waiting for integration on main.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.waiting}
+}
+
+export alternative = frame {
+  left: 0px, top: 1440px, width: 480px, height: 195px, fill: theme.colors.card,
+  children: [label29, glyph30, label31, glyph32, label33, surface34, glyph35, label36, surface37, label38],
+  label29 = text {left: 18px, top: 17px, contents: "Candidate 1", font-size: 15, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph30 = asset {left: 18px, top: 52px, width: 16px, height: 16px, contents: svggitcommit, fill: theme.colors.muted},
+  label31 = text {left: 41px, top: 51px, contents: "47ac801", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph32 = asset {left: 242px, top: 52px, width: 16px, height: 16px, contents: svggitbranch, fill: theme.colors.muted},
+  label33 = text {left: 265px, top: 51px, contents: "main  ·  e314021", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface34 = frame {left: 18px, top: 87px, width: 444px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph35 = asset {left: 18px, top: 107px, width: 16px, height: 16px, contents: svginfocircle, fill: theme.colors.selected},
+  label36 = text {left: 41px, top: 106px, contents: "Candidate 2 · 83bd104 remains selected.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.selected},
+  surface37 = frame {left: 18px, top: 145px, width: 137px, height: 32px, fill: theme.colors.primary, corner-radius: 6px},
+  label38 = text {left: 30px, top: 153px, contents: "Select candidate", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.onPrimary}
+}
+
+export stale = frame {
+  left: 0px, top: 1920px, width: 480px, height: 195px, fill: theme.colors.card,
+  children: [label39, glyph40, label41, glyph42, label43, surface44, glyph45, label46, surface47, label48],
+  label39 = text {left: 18px, top: 17px, contents: "Candidate 2", font-size: 15, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph40 = asset {left: 18px, top: 52px, width: 16px, height: 16px, contents: svggitcommit, fill: theme.colors.muted},
+  label41 = text {left: 41px, top: 51px, contents: "83bd104", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph42 = asset {left: 242px, top: 52px, width: 16px, height: 16px, contents: svggitbranch, fill: theme.colors.muted},
+  label43 = text {left: 265px, top: 51px, contents: "main  ·  e314021", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface44 = frame {left: 18px, top: 87px, width: 444px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph45 = asset {left: 18px, top: 107px, width: 16px, height: 16px, contents: svgrefresh, fill: theme.colors.waiting},
+  label46 = text {left: 41px, top: 106px, contents: "The task changed. Refresh before choosing.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.waiting},
+  surface47 = frame {left: 18px, top: 145px, width: 111px, height: 32px, fill: theme.colors.control, corner-radius: 6px},
+  label48 = text {left: 30px, top: 153px, contents: "Refresh task", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink}
+}
+
+export failed = frame {
+  left: 0px, top: 2400px, width: 480px, height: 195px, fill: theme.colors.card,
+  children: [label49, glyph50, label51, glyph52, label53, surface54, glyph55, label56, surface57, label58],
+  label49 = text {left: 18px, top: 17px, contents: "Candidate 2", font-size: 15, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph50 = asset {left: 18px, top: 52px, width: 16px, height: 16px, contents: svggitcommit, fill: theme.colors.muted},
+  label51 = text {left: 41px, top: 51px, contents: "83bd104", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph52 = asset {left: 242px, top: 52px, width: 16px, height: 16px, contents: svggitbranch, fill: theme.colors.muted},
+  label53 = text {left: 265px, top: 51px, contents: "main  ·  e314021", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface54 = frame {left: 18px, top: 87px, width: 444px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph55 = asset {left: 18px, top: 107px, width: 16px, height: 16px, contents: svgclosecircle, fill: theme.colors.danger},
+  label56 = text {left: 41px, top: 106px, contents: "This attempt failed its checks.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.danger},
+  surface57 = frame {left: 18px, top: 145px, width: 111px, height: 32px, fill: theme.colors.control, corner-radius: 6px},
+  label58 = text {left: 30px, top: 153px, contents: "View checks", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink}
+}
+
+export uncaptured = frame {
+  left: 0px, top: 2880px, width: 480px, height: 195px, fill: theme.colors.card,
+  children: [label59, glyph60, label61, glyph62, label63, surface64, glyph65, label66, surface67, label68],
+  label59 = text {left: 18px, top: 17px, contents: "Candidate 2", font-size: 15, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph60 = asset {left: 18px, top: 52px, width: 16px, height: 16px, contents: svggitcommit, fill: theme.colors.muted},
+  label61 = text {left: 41px, top: 51px, contents: "Unavailable", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph62 = asset {left: 242px, top: 52px, width: 16px, height: 16px, contents: svggitbranch, fill: theme.colors.muted},
+  label63 = text {left: 265px, top: 51px, contents: "main  ·  e314021", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface64 = frame {left: 18px, top: 87px, width: 444px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph65 = asset {left: 18px, top: 107px, width: 16px, height: 16px, contents: svginfocircle, fill: theme.colors.waiting},
+  label66 = text {left: 41px, top: 106px, contents: "No revision was captured for this attempt.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.waiting},
+  surface67 = frame {left: 18px, top: 145px, width: 111px, height: 32px, fill: theme.colors.control, corner-radius: 6px},
+  label68 = text {left: 30px, top: 153px, contents: "View history", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink}
+}
+
+export missing = frame {
+  left: 0px, top: 3360px, width: 480px, height: 195px, fill: theme.colors.card,
+  children: [label69, glyph70, label71, glyph72, label73, surface74, glyph75, label76, surface77, label78],
+  label69 = text {left: 18px, top: 17px, contents: "Candidate 2", font-size: 15, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph70 = asset {left: 18px, top: 52px, width: 16px, height: 16px, contents: svggitcommit, fill: theme.colors.muted},
+  label71 = text {left: 41px, top: 51px, contents: "Unavailable", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph72 = asset {left: 242px, top: 52px, width: 16px, height: 16px, contents: svggitbranch, fill: theme.colors.muted},
+  label73 = text {left: 265px, top: 51px, contents: "main  ·  e314021", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface74 = frame {left: 18px, top: 87px, width: 444px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph75 = asset {left: 18px, top: 107px, width: 16px, height: 16px, contents: svginfocircle, fill: theme.colors.waiting},
+  label76 = text {left: 41px, top: 106px, contents: "This result is no longer available.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.waiting},
+  surface77 = frame {left: 18px, top: 145px, width: 111px, height: 32px, fill: theme.colors.control, corner-radius: 6px},
+  label78 = text {left: 30px, top: 153px, contents: "Refresh task", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink}
+}
+
+export superseded = frame {
+  left: 0px, top: 3840px, width: 480px, height: 195px, fill: theme.colors.card,
+  children: [label79, glyph80, label81, glyph82, label83, surface84, glyph85, label86, surface87, label88],
+  label79 = text {left: 18px, top: 17px, contents: "Candidate 2", font-size: 15, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph80 = asset {left: 18px, top: 52px, width: 16px, height: 16px, contents: svggitcommit, fill: theme.colors.muted},
+  label81 = text {left: 41px, top: 51px, contents: "83bd104", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph82 = asset {left: 242px, top: 52px, width: 16px, height: 16px, contents: svggitbranch, fill: theme.colors.muted},
+  label83 = text {left: 265px, top: 51px, contents: "main  ·  e314021", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface84 = frame {left: 18px, top: 87px, width: 444px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph85 = asset {left: 18px, top: 107px, width: 16px, height: 16px, contents: svgrestart, fill: theme.colors.waiting},
+  label86 = text {left: 41px, top: 106px, contents: "A newer attempt replaced this result.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.waiting},
+  surface87 = frame {left: 18px, top: 145px, width: 111px, height: 32px, fill: theme.colors.control, corner-radius: 6px},
+  label88 = text {left: 30px, top: 153px, contents: "View latest", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink}
+}
+
+export upgrade = frame {
+  left: 0px, top: 4320px, width: 480px, height: 145px, fill: theme.colors.card,
+  children: [label89, glyph90, label91, glyph92, label93, surface94, glyph95, label96],
+  label89 = text {left: 18px, top: 17px, contents: "Candidate 2", font-size: 15, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph90 = asset {left: 18px, top: 52px, width: 16px, height: 16px, contents: svggitcommit, fill: theme.colors.muted},
+  label91 = text {left: 41px, top: 51px, contents: "83bd104", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph92 = asset {left: 242px, top: 52px, width: 16px, height: 16px, contents: svggitbranch, fill: theme.colors.muted},
+  label93 = text {left: 265px, top: 51px, contents: "main  ·  e314021", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface94 = frame {left: 18px, top: 87px, width: 444px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph95 = asset {left: 18px, top: 107px, width: 16px, height: 16px, contents: svginfocircle, fill: theme.colors.waiting},
+  label96 = text {left: 41px, top: 106px, contents: "Update Machia to select this result safely.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.waiting}
+}
+
+export unconfirmed = frame {
+  left: 0px, top: 4800px, width: 480px, height: 195px, fill: theme.colors.card,
+  children: [label97, glyph98, label99, glyph100, label101, surface102, glyph103, label104, surface105, label106],
+  label97 = text {left: 18px, top: 17px, contents: "Candidate 2", font-size: 15, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  glyph98 = asset {left: 18px, top: 52px, width: 16px, height: 16px, contents: svggitcommit, fill: theme.colors.muted},
+  label99 = text {left: 41px, top: 51px, contents: "83bd104", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph100 = asset {left: 242px, top: 52px, width: 16px, height: 16px, contents: svggitbranch, fill: theme.colors.muted},
+  label101 = text {left: 265px, top: 51px, contents: "main  ·  e314021", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface102 = frame {left: 18px, top: 87px, width: 444px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph103 = asset {left: 18px, top: 107px, width: 16px, height: 16px, contents: svgwifioff, fill: theme.colors.waiting},
+  label104 = text {left: 41px, top: 106px, contents: "Selection unconfirmed. Reconnect and check.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.waiting},
+  surface105 = frame {left: 18px, top: 145px, width: 111px, height: 32px, fill: theme.colors.control, corner-radius: 6px},
+  label106 = text {left: 30px, top: 153px, contents: "Check status", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink}
+}

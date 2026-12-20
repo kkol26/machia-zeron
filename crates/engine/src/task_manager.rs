@@ -21,8 +21,9 @@ use std::sync::Arc;
 use serde::Deserialize;
 use tokio::sync::broadcast;
 use zeron_proto::{
-    ConflictAction, ConflictKind, ConflictOption, ConflictStatus, ProjectRules, ProjectTask,
-    ProjectTasksSnapshot, TaskConflict, TaskId, TaskStatus, TriageSensitivity, WorkspaceScope,
+    ConflictAction, ConflictKind, ConflictOption, ConflictStatus, DependencyKind, ProjectRules,
+    ProjectTask, ProjectTasksSnapshot, TaskConflict, TaskId, TaskStatus, TriageSensitivity,
+    WorkspaceScope,
 };
 
 use crate::desktop_notify::{self, ViewportFocus};
@@ -493,12 +494,21 @@ impl TaskManager {
         if settled.status != TaskStatus::Cancelled {
             return Ok(());
         }
-        // If a dependency was cancelled, strip stale manager_deps pointing to it and surface a note.
+        // Only strip pure scheduling holds when a prerequisite is cancelled.
+        // Retain TargetRevision and DeliveredOutcome edges (including manager-added ones)
+        // so dependents stay blocked until explicitly resolved.
         let now = now_ms();
         let mut changed = Vec::new();
         for mut task in snap.tasks {
-            if task.manager_deps.iter().any(|d| d == settled_task_id) {
+            let edges = crate::project_tasks::effective_dependency_edges(&task);
+            let is_pure_hold = edges.iter().any(|e| {
+                e.prerequisite_task_id == settled_task_id && e.kind == DependencyKind::SchedulingHold
+            });
+            if is_pure_hold && task.manager_deps.iter().any(|d| d == settled_task_id) {
                 task.manager_deps.retain(|d| d != settled_task_id);
+                task.dependency_edges
+                    .retain(|e| !(e.prerequisite_task_id == settled_task_id && e.kind == DependencyKind::SchedulingHold));
+                task.version = task.version.saturating_add(1);
                 task.updated_at = now;
                 changed.push(task);
             }
@@ -579,8 +589,8 @@ pub fn find_cycle_task_ids(tasks: &[ProjectTask]) -> HashSet<TaskId> {
         state.insert(id, 1);
         stack.push(id);
         if let Some(task) = by_id.get(id) {
-            for dep in task.all_dependencies() {
-                if let Some((&dep_key, _)) = by_id.get_key_value(dep.as_str()) {
+            for edge in crate::project_tasks::effective_dependency_edges(task) {
+                if let Some((&dep_key, _)) = by_id.get_key_value(edge.prerequisite_task_id.as_str()) {
                     dfs(dep_key, by_id, state, stack, in_cycle);
                 }
             }
@@ -790,6 +800,7 @@ mod tests {
                     harness: HarnessId::Mock,
                     model: "mock".into(),
                     effort: None,
+                    fast: None,
                     device_target: None,
                 },
                 reviewer: None,
@@ -798,11 +809,27 @@ mod tests {
             auto_merge: false,
             sdlc_stages: Vec::new(),
             sdlc_overrides: None,
+            sdlc_tracks: Vec::new(),
+            workflow_id: None,
             current_stage_id: None,
             current_stage_name: None,
+            revision_request: None,
             status: TaskStatus::PendingTriage,
+            version: 0,
+            attempt_generation: 0,
             attempts: Vec::new(),
             selected_attempt_id: None,
+            selected_candidate_revision: None,
+            target_ref: None,
+            integration_status: None,
+            integration_receipts: Vec::new(),
+            delivered_outcome: None,
+            dependency_edges: Vec::new(),
+            pending_effects: Vec::new(),
+            closure: None,
+            stop_intent: None,
+            removed_from_board_at: None,
+            removed_by: None,
             manager_note: None,
             created_at: 1,
             updated_at: 1,
@@ -822,5 +849,74 @@ mod tests {
 
         assert!(tasks_overlap(&a, &b));
         assert!(!tasks_overlap(&a, &c));
+    }
+
+    #[tokio::test]
+    async fn cancelling_hold_clears_edge_but_cancelling_target_revision_retains_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(zeron_sync::DocsStore::open(dir.path()).unwrap());
+        let doc_host = DocHost::new(
+            store.clone(),
+            crate::doc_host::DocHostConfig {
+                device_id: "dev-1".into(),
+                default_harness: Some(HarnessId::Mock),
+                edge: None,
+            },
+        );
+        let workspace = WorkspaceHost::open(
+            store.clone(),
+            crate::workspace_host::WorkspaceHostConfig {
+                device_id: "dev-1".into(),
+                device_name: "Dev".into(),
+                platform: "windows".into(),
+                org_id: "org-1".into(),
+                user_id: "user-1".into(),
+                edge: None,
+                local_only: true,
+            },
+        )
+        .unwrap();
+        let tasks = ProjectTasksHost::open(dir.path(), store, doc_host.clone(), "dev-1", "user-1");
+        let manager = TaskManager::new(
+            tasks.clone(),
+            doc_host,
+            workspace,
+            Arc::new(HarnessRegistry::default()),
+            dir.path().to_path_buf(),
+            ViewportFocus::default(),
+            WorkspaceScope::Local,
+        );
+
+        let mut prereq = task("p", "Prereq", &[], &[]);
+        prereq.status = TaskStatus::Cancelled;
+
+        let mut hold_child = task("h", "Hold child", &[], &[]);
+        hold_child.manager_deps = vec!["p".into()];
+
+        let mut rev_child = task("r", "Revision child", &[], &[]);
+        rev_child.manager_deps = vec!["p".into()];
+        rev_child.dependency_edges = vec![zeron_proto::DependencyEdge {
+            prerequisite_task_id: "p".into(),
+            kind: DependencyKind::TargetRevision,
+            source: zeron_proto::DependencySource::Manager,
+            required_target_ref: Some("main".into()),
+            required_revision: None,
+            waiver: None,
+            resolution: None,
+        }];
+
+        tasks
+            .mutate_doc("proj-1", |doc| {
+                doc.upsert_tasks(&[prereq, hold_child, rev_child])?;
+                Ok(())
+            })
+            .unwrap();
+
+        manager.cleanup_settled_edges("proj-1", "p").unwrap();
+        let snap = tasks.snapshot("proj-1").unwrap();
+        let h = snap.tasks.iter().find(|t| t.id == "h").unwrap();
+        let r = snap.tasks.iter().find(|t| t.id == "r").unwrap();
+        assert!(h.manager_deps.is_empty(), "pure scheduling hold should be stripped");
+        assert_eq!(r.manager_deps, vec!["p".to_owned()], "target revision manager dep must be retained");
     }
 }

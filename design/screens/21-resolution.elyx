@@ -1,0 +1,99 @@
+use "../../apps/zgx/fonts/Geist.ttf"
+use "../../apps/zgx/fonts/Geist-SemiBold.ttf"
+import "./theme.elyx" as theme
+import "../../apps/zgx/ui/assets/icons/ui/git-branch.svg" as svggitbranch
+import "../../apps/zgx/ui/assets/icons/ui/close-thin.svg" as svgclosethin
+import "../../apps/zgx/ui/assets/icons/ui/clock-circle.svg" as svgclockcircle
+import "../../apps/zgx/ui/assets/icons/ui/alt-arrow-right.svg" as svgaltarrowright
+import "../../apps/zgx/ui/assets/icons/ui/arrow-right.svg" as svgarrowright
+import "../../apps/zgx/ui/assets/icons/ui/close-circle.svg" as svgclosecircle
+
+export decision = frame {
+  left: 0px, top: 0px, width: 420px, height: 371px, fill: theme.colors.card,
+  children: [glyph1, label2, glyph3, label4, label5, surface6, glyph7, label8, label9, surface10, glyph11, label12, label13, glyph14, surface15, glyph16, label17, label18, surface19, glyph20, label21, label22],
+  glyph1 = asset {left: 18px, top: 18px, width: 16px, height: 16px, contents: svggitbranch, fill: theme.colors.muted},
+  label2 = text {left: 41px, top: 17px, contents: "A   →   B      Show revision badge", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph3 = asset {left: 386px, top: 17px, width: 16px, height: 16px, contents: svgclosethin, fill: theme.colors.muted},
+  label4 = text {left: 18px, top: 55px, contents: "A was cancelled", font-size: 16, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label5 = text {left: 18px, top: 84px, contents: "B still needs the implementation on main.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface6 = frame {left: 18px, top: 122px, width: 384px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph7 = asset {left: 18px, top: 135px, width: 16px, height: 16px, contents: svgclockcircle, fill: theme.colors.ink},
+  label8 = text {left: 41px, top: 134px, contents: "Wait", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label9 = text {left: 41px, top: 155px, contents: "Keep B queued until its requirement is met.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface10 = frame {left: 18px, top: 181px, width: 384px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph11 = asset {left: 18px, top: 194px, width: 16px, height: 16px, contents: svggitbranch, fill: theme.colors.ink},
+  label12 = text {left: 41px, top: 193px, contents: "Redirect", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label13 = text {left: 41px, top: 214px, contents: "Choose a different prerequisite for B.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph14 = asset {left: 384px, top: 205px, width: 15px, height: 15px, contents: svgaltarrowright, fill: theme.colors.muted},
+  surface15 = frame {left: 18px, top: 240px, width: 384px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph16 = asset {left: 18px, top: 253px, width: 16px, height: 16px, contents: svgarrowright, fill: theme.colors.ink},
+  label17 = text {left: 41px, top: 252px, contents: "Proceed anyway", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label18 = text {left: 41px, top: 273px, contents: "Waive this requirement for B only.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface19 = frame {left: 18px, top: 299px, width: 384px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph20 = asset {left: 18px, top: 312px, width: 16px, height: 16px, contents: svgclosecircle, fill: theme.colors.danger},
+  label21 = text {left: 41px, top: 311px, contents: "Cancel B", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.danger},
+  label22 = text {left: 41px, top: 332px, contents: "End this task and leave other tasks alone.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted}
+}
+
+export unknown = frame {
+  left: 0px, top: 480px, width: 420px, height: 371px, fill: theme.colors.card,
+  children: [glyph23, label24, glyph25, label26, label27, surface28, glyph29, label30, label31, surface32, glyph33, label34, label35, glyph36, surface37, glyph38, label39, label40, surface41, glyph42, label43, label44],
+  glyph23 = asset {left: 18px, top: 18px, width: 16px, height: 16px, contents: svggitbranch, fill: theme.colors.muted},
+  label24 = text {left: 41px, top: 17px, contents: "A   →   B      Show revision badge", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph25 = asset {left: 386px, top: 17px, width: 16px, height: 16px, contents: svgclosethin, fill: theme.colors.muted},
+  label26 = text {left: 18px, top: 55px, contents: "Missing target revision", font-size: 16, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label27 = text {left: 18px, top: 84px, contents: "The earlier task has no evidence of integration.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface28 = frame {left: 18px, top: 122px, width: 384px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph29 = asset {left: 18px, top: 135px, width: 16px, height: 16px, contents: svgclockcircle, fill: theme.colors.ink},
+  label30 = text {left: 41px, top: 134px, contents: "Wait", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label31 = text {left: 41px, top: 155px, contents: "Keep B queued until its requirement is met.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface32 = frame {left: 18px, top: 181px, width: 384px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph33 = asset {left: 18px, top: 194px, width: 16px, height: 16px, contents: svggitbranch, fill: theme.colors.ink},
+  label34 = text {left: 41px, top: 193px, contents: "Redirect", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label35 = text {left: 41px, top: 214px, contents: "Choose a different prerequisite for B.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph36 = asset {left: 384px, top: 205px, width: 15px, height: 15px, contents: svgaltarrowright, fill: theme.colors.muted},
+  surface37 = frame {left: 18px, top: 240px, width: 384px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph38 = asset {left: 18px, top: 253px, width: 16px, height: 16px, contents: svgarrowright, fill: theme.colors.ink},
+  label39 = text {left: 41px, top: 252px, contents: "Proceed anyway", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label40 = text {left: 41px, top: 273px, contents: "Waive this requirement for B only.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface41 = frame {left: 18px, top: 299px, width: 384px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  glyph42 = asset {left: 18px, top: 312px, width: 16px, height: 16px, contents: svgclosecircle, fill: theme.colors.danger},
+  label43 = text {left: 41px, top: 311px, contents: "Cancel B", font-size: 13, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.danger},
+  label44 = text {left: 41px, top: 332px, contents: "End this task and leave other tasks alone.", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted}
+}
+
+export waiting = frame {
+  left: 0px, top: 960px, width: 420px, height: 173px, fill: theme.colors.card,
+  children: [glyph45, label46, glyph47, label48, label49, surface50, label51],
+  glyph45 = asset {left: 18px, top: 18px, width: 16px, height: 16px, contents: svggitbranch, fill: theme.colors.muted},
+  label46 = text {left: 41px, top: 17px, contents: "A   →   B      Show revision badge", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph47 = asset {left: 386px, top: 17px, width: 16px, height: 16px, contents: svgclosethin, fill: theme.colors.muted},
+  label48 = text {left: 18px, top: 55px, contents: "Waiting for a replacement", font-size: 16, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label49 = text {left: 18px, top: 84px, contents: "B stays queued. You can revisit this decision.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface50 = frame {left: 18px, top: 123px, width: 384px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label51 = text {left: 18px, top: 139px, contents: "Revisit decision", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.selected}
+}
+
+export proceeded = frame {
+  left: 0px, top: 1440px, width: 420px, height: 173px, fill: theme.colors.card,
+  children: [glyph52, label53, glyph54, label55, label56, surface57, label58],
+  glyph52 = asset {left: 18px, top: 18px, width: 16px, height: 16px, contents: svggitbranch, fill: theme.colors.muted},
+  label53 = text {left: 41px, top: 17px, contents: "A   →   B      Show revision badge", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph54 = asset {left: 386px, top: 17px, width: 16px, height: 16px, contents: svgclosethin, fill: theme.colors.muted},
+  label55 = text {left: 18px, top: 55px, contents: "B may proceed", font-size: 16, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label56 = text {left: 18px, top: 84px, contents: "Only B can bypass A. Other tasks still wait.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface57 = frame {left: 18px, top: 123px, width: 384px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label58 = text {left: 18px, top: 139px, contents: "View task history", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.selected}
+}
+
+export cancelled = frame {
+  left: 0px, top: 1920px, width: 420px, height: 173px, fill: theme.colors.card,
+  children: [glyph59, label60, glyph61, label62, label63, surface64, label65],
+  glyph59 = asset {left: 18px, top: 18px, width: 16px, height: 16px, contents: svggitbranch, fill: theme.colors.muted},
+  label60 = text {left: 41px, top: 17px, contents: "A   →   B      Show revision badge", font-size: 12, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  glyph61 = asset {left: 386px, top: 17px, width: 16px, height: 16px, contents: svgclosethin, fill: theme.colors.muted},
+  label62 = text {left: 18px, top: 55px, contents: "B cancelled", font-size: 16, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.ink},
+  label63 = text {left: 18px, top: 84px, contents: "Other tasks and the target branch are unchanged.", font-size: 13, font-family: "Geist", font-style: "Regular", fill: theme.colors.muted},
+  surface64 = frame {left: 18px, top: 123px, width: 384px, height: 1px, fill: theme.colors.hairline, corner-radius: 0px},
+  label65 = text {left: 18px, top: 139px, contents: "View task history", font-size: 12, font-family: "Geist", font-style: "SemiBold", fill: theme.colors.selected}
+}

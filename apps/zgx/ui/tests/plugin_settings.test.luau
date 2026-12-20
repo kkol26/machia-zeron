@@ -64,14 +64,12 @@ test("a plugin's page is listed under Plugins while it's on, and goes when it's 
 	app:command("plugin_on")
 	app:frames(20)
 	expect(app:has(TAB)).to_be(true)
-	-- Under its own heading, with its tile, ahead of the "Zeron" group
-	-- (About and updates stay last).
+	-- Under its own heading, with its tile, after the built-in groups.
 	local nav = app:tree(NAV)
 	local heading = nav:find('text "Plugins"', 1, true)
 	local tab = nav:find('tab "Greeter"', 1, true) or 0
-	local zeron = nav:find('text "Zeron"', 1, true) or 0
-	local about = nav:find('tab "About & updates"', 1, true) or 0
-	expect(heading ~= nil and heading < tab and tab < zeron and zeron < about).to_be(true)
+	local about = nav:find('tab "About"', 1, true) or 0
+	expect(heading ~= nil and about > 0 and about < heading and heading < tab).to_be(true)
 	expect(app:tree(TAB)).to_contain('text "G"')
 	-- Drawn by Zeron from what it declares: its sections and every kind.
 	app:click(TAB)

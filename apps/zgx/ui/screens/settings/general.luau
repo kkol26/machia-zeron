@@ -1,12 +1,4 @@
--- Settings → General: how the composer and conversations behave, where
--- pull requests open, which model names threads, and this Mac's git
--- settings: the shipping app's General (crates/ui settings/shortcuts.rs's
--- page, thread_naming.rs, worktrees.rs), in the gallery's Settings parts.
---
--- The composer's and the links' are this Mac's preferences (prefs.luau),
--- read where they apply. Thread naming, commit credit and the worktree
--- folder are the engine's (`settings.engine`): asked once a visit, each
--- change shown at once and put back if the engine refuses it.
+-- Settings → General: app and conversation preferences.
 
 local host = require("@app/screens/settings/host")
 local ds = require("@ds")
@@ -33,22 +25,13 @@ search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"
 	{ key = "keep_chats_local", title = ui.t("settings.general.keep_chats_local.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.keep_chats_local.terms") },
 	{ key = "thread_naming", title = ui.t("settings.general.thread_naming.label"), terms = ui.t("settings.general.thread_naming.terms") },
 	{ key = "async_delegation", title = ui.t("settings.general.async_delegation.label"), terms = ui.t("settings.general.async_delegation.terms") },
-	{ key = "worktrees", title = ui.t("settings.general.worktrees.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.worktrees.terms") },
-	{ key = "commit_credit", title = ui.t("settings.general.commit_credit.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.commit_credit.terms") },
 })
 
 -- The engine's settings for this Mac, as last heard: nil until asked.
 type Credit = { enabled: boolean, cloud: boolean? }
-type Worktrees = {
-	settings: { useCustomDirectory: boolean?, customDirectory: string? },
-	defaultDirectory: string?,
-	effectiveDirectory: string?,
-	environmentOverride: string?,
-}
 type Titles = { harness: string?, model: string? }
 local delegation = ui.state("settings_async_delegation", nil :: { enabled: boolean, chosen: boolean }?)
 local credit = ui.state("settings_commit_credit", nil :: Credit?)
-local worktrees = ui.state("settings_worktrees", nil :: Worktrees?)
 local titles = ui.state("settings_titles", nil :: Titles?)
 -- Whether the engine outlives the app (src/quit_prompt.rs).
 type Background = { keepRunningAfterQuit: boolean }
@@ -96,9 +79,7 @@ local function load_all()
 	host.call("account.keeps_chats_local"):after(function(on: any)
 		keep_local:set(on == true)
 	end, function() end)
-	load("credit", "GetCommitCredit", credit)
 	load("delegation", "GetAsyncDelegation", delegation)
-	load("worktrees", "GetWorktreeSettings", worktrees)
 	load("titles", "GetTitleSettings", titles)
 	load("background", "GetBackgroundSettings", background)
 end
@@ -202,31 +183,6 @@ local function naming(): Node
 		}
 	end)()
 end
-
--- The worktree folder: off, worktrees go where Zeron puts them; on, under
--- the folder typed (kept even while it's off).
-local folder = ui.state("settings_worktree_folder", "")
-local function custom(): boolean
-	local w = worktrees:get()
-	return w ~= nil and w.settings.useCustomDirectory == true
-end
-local function set_worktrees(on: boolean, dir: string?)
-	local w = worktrees:peek()
-	if not w then
-		return
-	end
-	local settings = { useCustomDirectory = on, customDirectory = dir or w.settings.customDirectory }
-	local next = table.clone(w) :: any
-	next.settings = settings
-	change("worktrees", worktrees, next, "SetWorktreeSettings", settings)
-end
-ui.effect(function()
-	local w = worktrees:get()
-	local dir = if w then w.settings.customDirectory else nil
-	if dir and folder:peek() == "" then
-		folder:set(dir)
-	end
-end)
 
 local function row(key: string, props: any): Node
 	return search.anchor(key, ds.Settings.Row(props))
@@ -352,90 +308,38 @@ function M.view(): Node
 				}),
 			},
 		},
-		ds.Settings.Section {
-			title = ui.t("settings.general.git"),
-			description = ui.t("settings.general.git_description"),
-			ds.Settings.Group {
-				-- The switch, and the folder under it while it's on (one
-				-- row of the card: the rule between them comes and goes
-				-- with the folder).
-				ui.column { w_full = true, row("worktrees", {
-					label = ui.t("settings.general.worktrees.label"),
-					-- (A folder's path runs long: it fades, the switch stays.)
-					truncate = true,
-					description = function()
-						if failed:get().worktrees then
-							return says(failed:get().worktrees):get()
-						end
-						local w = worktrees:get()
-						if not w then
-							return ui.t("common.loading"):get()
-						elseif w.environmentOverride then
-							return ui.t("settings.general.worktrees.env", { path = w.environmentOverride }):get()
-						end
-						local dir = w.effectiveDirectory or w.defaultDirectory
-						return if dir
-							then ui.t("settings.general.worktrees.in", { path = dir }):get()
-							else ui.t("settings.general.worktrees.in_zeron"):get()
-					end,
-					control = engine_switch(ui.t("settings.general.worktrees.label"), function()
-						local w = worktrees:get()
-						return if w then w.settings.useCustomDirectory == true else nil
-					end, function(on: boolean)
-						set_worktrees(on, if folder:peek() ~= "" then folder:peek() else nil)
-					end, function()
-						local w = worktrees:get()
-						return w == nil or w.environmentOverride ~= nil
-					end),
-				}), ui.show(custom, ui.column {
-					w_full = true,
-					ds.Settings.Rule(),
-					ds.Settings.Row {
-					label = ui.t("settings.general.worktrees.folder"),
-					description = ui.t("settings.general.worktrees.folder_hint"),
-					stacked = true,
-					control = ds.TextField {
-						value = folder,
-						name = ui.t("settings.general.worktrees.folder_name"),
-						placeholder = "~/worktrees",
-						w_full = true,
-						on_commit = function(text: string)
-							local dir = string.match(text, "^%s*(.-)%s*$") or ""
-							if dir ~= "" then
-								set_worktrees(true, dir)
-							end
-						end,
-					},
-				},
-				}) },
-				row("commit_credit", {
-					label = ui.t("settings.general.commit_credit.label"),
-					description = function()
-						if failed:get().credit then
-							return says(failed:get().credit):get()
-						end
-						local c = credit:get()
-						if not c then
-							return ui.t("common.loading"):get()
-						end
-						return if c.cloud
-							then ui.t("settings.general.commit_credit.cloud"):get()
-							else ui.t("settings.general.commit_credit.on"):get()
-					end,
-					control = engine_switch(ui.t("settings.general.commit_credit.label"), function()
-						local c = credit:get()
-						return if c then c.enabled else nil
-					end, function(on: boolean)
-						local c = credit:peek()
-						change("credit", credit, { enabled = on, cloud = if c then c.cloud else false }, "SetCommitCredit", { enabled = on })
-					end, function()
-						local c = credit:get()
-						return c == nil or c.cloud == true
-					end),
-				}),
-			},
-		},
 	}
+end
+
+function M.commit_credit(): Node
+	visits.once("git", function()
+		load("credit", "GetCommitCredit", credit)
+	end)
+	return row("commit_credit", {
+		label = ui.t("settings.general.commit_credit.label"),
+		description = function()
+			if failed:get().credit then
+				return says(failed:get().credit):get()
+			end
+			local c = credit:get()
+			if not c then
+				return ui.t("common.loading"):get()
+			end
+			return if c.cloud
+				then ui.t("settings.general.commit_credit.cloud"):get()
+				else ui.t("settings.general.commit_credit.on"):get()
+		end,
+		control = engine_switch(ui.t("settings.general.commit_credit.label"), function()
+			local c = credit:get()
+			return if c then c.enabled else nil
+		end, function(on: boolean)
+			local c = credit:peek()
+			change("credit", credit, { enabled = on, cloud = if c then c.cloud else false }, "SetCommitCredit", { enabled = on })
+		end, function()
+			local c = credit:get()
+			return c == nil or c.cloud == true
+		end),
+	})
 end
 
 return M

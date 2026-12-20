@@ -100,6 +100,8 @@ impl Client {
         project_id: &str,
         task_id: &str,
         attempt_id: &str,
+        expected_version: Option<u64>,
+        candidate_revision: Option<&str>,
     ) -> Result<ProjectTask> {
         match self.inner.backend() {
             Backend::Demo(_) => Err(ClientError::HostError("not available in demo".into())),
@@ -113,6 +115,8 @@ impl Client {
                             "projectId": project_id,
                             "taskId": task_id,
                             "attemptId": attempt_id,
+                            "expectedVersion": expected_version,
+                            "candidateRevision": candidate_revision,
                         }),
                     )
                     .await?;

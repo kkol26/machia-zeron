@@ -30,6 +30,7 @@
 -- "missing" (no such chat), "failed".
 
 local Transcript = require("@ds/transcript")
+local ContextUsage = require("@ds/context_usage")
 local ds = require("@ds")
 local shared = require("@app/screens/chat/shared")
 local toast = require("@ds/toast")
@@ -78,6 +79,7 @@ export type Session = {
 	context: number?,
 	context_tokens: number?,
 	context_window: number?,
+	context_call: ContextUsage.Call?,
 	ask: Ask?,
 	queue: { any }?,
 	todos: { any }?,
@@ -359,6 +361,10 @@ end
 -- whether it's stopping (false: it had ended already).
 function M.stop_task(session: string, task: string): any
 	return ui.call("chat.stop_task", { session = session, task = task })
+end
+
+function M.context_report(session: string): any
+	return ui.call("chat.context_report", session)
 end
 
 -- The device the composer runs on (nil: this one): `M.catalog` is its

@@ -1207,6 +1207,7 @@ impl Normalizer {
                         .map(|tokens| AgentEvent::ContextUsage {
                             tokens: Some(tokens),
                             window: None,
+                            last_call: None,
                         })
                         .into_iter()
                         .collect();
@@ -1377,6 +1378,7 @@ impl Normalizer {
                         out.push(AgentEvent::ContextUsage {
                             tokens: Some(tokens),
                             window: None,
+                            last_call: None,
                         });
                     }
                 }
@@ -1518,7 +1520,10 @@ impl Normalizer {
                     self.session_id = Some(id.clone());
                 }
                 let usage = AgentEvent::Usage {
-                    input_tokens: f.usage.input_tokens,
+                    cached_input_tokens: f.usage.cache_read_input_tokens,
+                    input_tokens: f.usage.input_tokens
+                        .saturating_add(f.usage.cache_read_input_tokens.unwrap_or_default())
+                        .saturating_add(f.usage.cache_creation_input_tokens),
                     output_tokens: f.usage.output_tokens,
                 };
                 let failure = (f.subtype == "success" && !interrupted && !aborted(&f))
@@ -1601,6 +1606,7 @@ impl Normalizer {
                     out.push(AgentEvent::ContextUsage {
                         tokens: None,
                         window: Some(window),
+                        last_call: None,
                     });
                 }
                 out.push(usage);
@@ -3306,7 +3312,8 @@ mod tests {
             ),
             vec![AgentEvent::ContextUsage {
                 tokens: Some(9000),
-                window: None
+                window: None,
+                last_call: None,
             }]
         );
         assert!(normalize_one(r#"{"type":"system","subtype":"compact_boundary"}"#).is_empty());
@@ -3356,7 +3363,8 @@ mod context_tests {
         let events = normalizer.normalize(super::super::wire::parse_frame(r#"{"type":"assistant","message":{"model":"primary","content":[],"usage":{"input_tokens":200,"cache_read_input_tokens":40000,"cache_creation_input_tokens":1800,"output_tokens":100}}}"#).unwrap(), false);
         assert!(events.contains(&AgentEvent::ContextUsage {
             tokens: Some(42000),
-            window: None
+            window: None,
+            last_call: None,
         }));
         let events = normalizer.normalize(super::super::wire::parse_frame(r#"{"type":"assistant","parent_tool_use_id":"child","message":{"model":"child","content":[],"usage":{"input_tokens":999999}}}"#).unwrap(), false);
         assert!(
@@ -3367,7 +3375,8 @@ mod context_tests {
         let events = normalizer.normalize(super::super::wire::parse_frame(r#"{"type":"result","subtype":"success","usage":{"input_tokens":999999},"modelUsage":{"primary":{"contextWindow":200000},"child":{"contextWindow":1000000}}}"#).unwrap(), false);
         assert!(events.contains(&AgentEvent::ContextUsage {
             tokens: None,
-            window: Some(200000)
+            window: Some(200000),
+            last_call: None,
         }));
         assert!(!events.iter().any(|e| matches!(
             e,
