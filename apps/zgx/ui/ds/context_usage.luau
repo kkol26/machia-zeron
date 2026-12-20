@@ -333,7 +333,7 @@ function M.Breakdown(props: { usage: () -> Usage?, report: () -> Report?, loadin
 		ui.each(category_rows, function(_item: Category, _index: number, row: State<Category>): Node
 			return ui.row {
 				w_full = true, items = "center", gap = "$space.2",
-				ui.div { w = 8, h = 8, shrink = 0, rounded = "$radius.xs", bg = function() return category_color(row:get()) end },
+				ui.div { w = 8, h = 8, shrink = 0, rounded = "$radius.sm", bg = function() return category_color(row:get()) end },
 				ui.text { function() return row:get().name end, grow = 1, min_w = 0, wrap = true, text_size = "$font.size.sm" },
 				ui.text { function() return M.grouped(row:get().tokens) end, tabular = true, shrink = 0, color = "$text.secondary", text_size = "$font.size.xs" },
 				ui.row {
