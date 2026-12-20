@@ -8853,8 +8853,12 @@ mod context_usage_tests {
     #[tokio::test]
     async fn context_only_commits_reach_remote_watch_and_reconnect() {
         let host = zeron_doc::SessionDoc::init("context-chat").unwrap();
-        host.update_context_usage(zeron_proto::ContextUsage { tokens: Some(42000), window: Some(200000), last_call: None })
-            .unwrap();
+        host.update_context_usage(zeron_proto::ContextUsage {
+            tokens: Some(42000), window: Some(200000),
+            last_call: Some(zeron_proto::ContextCallUsage {
+                input: 40000, output: 2000, cached_input: Some(10000), reasoning_output: Some(500),
+            }),
+        }).unwrap();
         // The viewing engine reads a replicated document, with no harness process.
         let remote = Arc::new(zeron_doc::SessionDoc::from_doc(loro::LoroDoc::new()));
         remote
@@ -8865,9 +8869,10 @@ mod context_usage_tests {
         let mut stream = doc_messages_stream(rx, remote.clone(), Default::default());
         let first = stream.next().await.unwrap();
         assert_eq!(first["contextUsage"]["tokens"], 42000);
+        assert_eq!(first["contextUsage"]["lastCall"]["cachedInput"], 10000);
         assert!(first.get("reset").is_some());
         let version = host.doc().oplog_vv();
-        host.update_context_usage(zeron_proto::ContextUsage { tokens: Some(0), window: None, last_call: None }).unwrap();
+        host.update_context_usage(zeron_proto::ContextUsage { tokens: Some(0), ..Default::default() }).unwrap();
         remote
             .doc()
             .import(
@@ -8884,6 +8889,7 @@ mod context_usage_tests {
             .unwrap();
         assert_eq!(update["contextUsage"]["tokens"], 0);
         assert_eq!(update["contextUsage"]["window"], 200000);
+        assert!(update["contextUsage"].get("lastCall").is_none());
         let mut reconnect = doc_messages_stream(tx.subscribe(), remote.clone(), Default::default());
         assert_eq!(
             reconnect.next().await.unwrap()["contextUsage"],

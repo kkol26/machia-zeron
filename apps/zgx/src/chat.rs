@@ -2815,11 +2815,14 @@ impl View {
     }
 
     fn heard_frame(self: &Rc<Self>, mut frame: Json) {
+        let mut context_changed = false;
         let applied = 'applied: {
             let mut slot = self.open.borrow_mut();
             let Some(open) = slot.as_mut() else { return };
             if let Some(usage) = frame.get("contextUsage") {
-                open.context_usage = serde_json::from_value(usage.clone()).unwrap_or_default();
+                let usage = serde_json::from_value(usage.clone()).unwrap_or_default();
+                context_changed = usage != open.context_usage;
+                open.context_usage = usage;
                 open.context = open.context_usage.fraction().map(|fraction| fraction.min(1.));
             }
             // Opened with all its rows (another view's, or its own with the
@@ -2921,6 +2924,9 @@ impl View {
             }
             result
         };
+        if context_changed && matches!(applied, Ok(Change::Quiet | Change::Words)) {
+            self.publish_session();
+        }
         match applied {
             Ok(Change::Quiet) => {}
             Ok(Change::Words) => self.publish_draft(),

@@ -4022,8 +4022,14 @@ mod context_usage_tests {
     fn context_snapshot_survives_remote_import_restart_and_rebuild() {
         let host = SessionDoc::init("context-chat").unwrap();
         assert_eq!(host.context_usage(), None);
-        host.update_context_usage(zeron_proto::ContextUsage { tokens: Some(150_000), window: Some(200_000), last_call: None })
-            .unwrap();
+        let call = zeron_proto::ContextCallUsage {
+            input: 140_000, output: 10_000, cached_input: Some(90_000), reasoning_output: Some(1_000),
+        };
+        host.update_context_usage(zeron_proto::ContextUsage {
+            tokens: Some(150_000), window: Some(200_000), last_call: Some(call),
+        }).unwrap();
+        host.update_context_usage(zeron_proto::ContextUsage { window: Some(200_000), ..Default::default() }).unwrap();
+        assert_eq!(host.context_usage().unwrap().last_call, Some(call));
         let replica = SessionDoc::from_doc(LoroDoc::new());
         replica
             .doc()
@@ -4032,7 +4038,9 @@ mod context_usage_tests {
         assert_eq!(replica.context_usage(), host.context_usage());
         let version = host.doc().oplog_vv();
         // Compaction is a replacement, not an accumulating counter. Zero capacity is invalid.
-        host.update_context_usage(zeron_proto::ContextUsage { tokens: Some(0), window: Some(0), last_call: None }).unwrap();
+        host.update_context_usage(zeron_proto::ContextUsage {
+            tokens: Some(0), window: Some(0), last_call: None,
+        }).unwrap();
         replica
             .doc()
             .import(&host.doc().export(ExportMode::updates(&version)).unwrap())
@@ -4045,11 +4053,23 @@ mod context_usage_tests {
                 last_call: None,
             })
         );
-        host.update_context_usage(zeron_proto::ContextUsage { tokens: None, window: Some(1_000_000), last_call: None }).unwrap();
+        host.update_context_usage(zeron_proto::ContextUsage { window: Some(1_000_000), ..Default::default() }).unwrap();
         assert_eq!(host.context_usage().unwrap().tokens, Some(0));
         let rebuilt = crate::rebuild_thin_doc(&host).unwrap().doc;
         assert_eq!(rebuilt.context_usage(), host.context_usage());
         rebuilt.clear_context_usage().unwrap();
         assert_eq!(rebuilt.context_usage(), None);
+    }
+
+    #[test]
+    fn context_report_survives_rebuild_and_clears_with_a_fresh_context() {
+        let host = SessionDoc::init("claude-chat").unwrap();
+        let report = serde_json::json!({ "totalTokens": 3000, "maxTokens": 200000,
+            "categories": [{ "id": "messages", "name": "Messages", "tokens": 3000 }] });
+        host.save_context_report(&report).unwrap();
+        let rebuilt = crate::rebuild_thin_doc(&host).unwrap().doc;
+        assert_eq!(rebuilt.context_report(), Some(report));
+        rebuilt.clear_context_usage().unwrap();
+        assert!(rebuilt.context_report().is_none());
     }
 }
