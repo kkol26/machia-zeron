@@ -345,7 +345,7 @@ function M.Breakdown(props: { usage: () -> Usage?, report: () -> Report?, loadin
 				},
 			}
 		end, { key = function(row: Category, index: number) return `{row.id or row.name}:{index}` end, w_full = true }),
-		ui.show(function() return #category_rows:get() == 0 end, ui.text {
+		ui.show(function() return #category_rows:get() == 0 or window() <= 0 end, ui.text {
 			function()
 				local _, detail = M.lines(usage())
 				return detail or ""

@@ -84,6 +84,7 @@ test("chat summary opens in the tools pane with context, tasks and produced arti
 		},
 		context_report = {
 			totalTokens = 52000, maxTokens = 200000, isAutoCompactEnabled = true, autoCompactThreshold = 180000,
+			saved = true,
 			categories = {
 				{ id = "messages", name = "Messages", tokens = 46000, kind = "used" },
 				{ id = "mcp_tools", name = "MCP tools", tokens = 6000, kind = "used" },
@@ -116,6 +117,7 @@ test("chat summary opens in the tools pane with context, tasks and produced arti
 	app:click('role:button "Context"')
 	expect(app:wait('#workspace-summary-context-usage >> "52,000 / 200,000 tokens"', { timeout_ms = 3000 })).to_be(true)
 	expect(app:wait('#workspace-summary-context-usage >> "Auto-compact at 180,000 tokens"', { timeout_ms = 3000 })).to_be(true)
+	expect(app:has('#workspace-summary-context-usage >> "Last saved context breakdown. Category counts are estimated."')).to_be(true)
 	expect(app:has('#workspace-summary-context-usage >> "23.0%"')).to_be(true)
 	expect(app:has('#workspace-summary-context-usage >> "128,000"')).to_be(true)
 	expect(app:has('#workspace-summary-details >> "release-checklist.md"')).to_be(true)

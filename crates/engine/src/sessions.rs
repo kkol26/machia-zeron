@@ -1097,8 +1097,10 @@ impl SessionsEngine {
             }
             return Some(report);
         }
-        let mut report = self.doc_handle(chat_id).ok()?.doc().context_report()?;
-        report["saved"] = serde_json::Value::Bool(true);
+        let host = self.inner.doc_host()?;
+        host.workspace()?.chat(chat_id).ok()??;
+        let mut report = host.open_local(chat_id).ok()?.doc().context_report()?;
+        report.as_object_mut()?.insert("saved".into(), serde_json::Value::Bool(true));
         Some(report)
     }
 
