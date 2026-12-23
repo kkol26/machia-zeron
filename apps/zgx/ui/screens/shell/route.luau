@@ -122,6 +122,10 @@ end
 local function at(): Route
 	return if router then router.route:peek() else parse(kept:peek())
 end
+M.path = ui.computed(function(): string
+	return here().path
+end)
+
 -- The history behind and ahead, as the router keeps it, kept across a
 -- reload of the scripts too (`ui.router` starts again from one place; its
 -- history is replayed into the one made after a reload: `M.make`). Each

@@ -1,8 +1,7 @@
 //! Project-scoped task pool host (`project-tasks1` Loro CRDT doc + settings + `.zeron/project.toml`).
 //!
-//! Works identically in `WorkspaceScope::Local` (persisted solely in `DocsStore`)
-//! and `WorkspaceScope::Synced` (attaches `ProjectTasksClient` to `ProjectRoom` DO
-//! when online).
+//! The task pool is persisted in `DocsStore` and supplies execution inputs.
+//! The M1 multiplayer display uses the separate `shared_board` module.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
@@ -412,6 +411,26 @@ pub struct ProjectTaskPatch {
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ProposalTrackEdit {
     Add { model: ModelSlot },
+    AddTrack {
+        workflow_id: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        stages: Vec<zeron_proto::ResolvedSdlcStage>,
+        #[serde(default)]
+        implementer: Option<ModelSlot>,
+    },
+    AddCandidate {
+        #[serde(default)]
+        workflow_id: Option<String>,
+        #[serde(default)]
+        candidate_label: Option<String>,
+        model: ModelSlot,
+    },
+    SetStages {
+        track_id: u32,
+        stages: Vec<zeron_proto::ResolvedSdlcStage>,
+    },
     Remove { track_id: u32 },
     SetImplementer { track_id: u32, model: ModelSlot },
     SetImplementers { track_id: u32, models: Vec<ModelSlot>, council: Option<bool> },
@@ -430,6 +449,40 @@ fn edit_proposal_track(task: &mut ProjectTask, edit: ProposalTrackEdit) -> Resul
             let id = tracks.iter().map(|track| track.id).max().unwrap_or(1)
                 .checked_add(1).ok_or_else(|| EngineError::Other("No more track IDs are available.".into()))?;
             tracks.push(ProposalTrack { id, implementer: Some(model), ..Default::default() });
+        }
+        ProposalTrackEdit::AddTrack { workflow_id, name, stages, implementer } => {
+            let id = tracks.iter().map(|track| track.id).max().unwrap_or(1)
+                .checked_add(1).ok_or_else(|| EngineError::Other("No more track IDs are available.".into()))?;
+            tracks.push(ProposalTrack {
+                id,
+                name,
+                workflow_id: Some(workflow_id),
+                candidate_label: Some("Candidate 1".into()),
+                stages,
+                implementer,
+                ..Default::default()
+            });
+        }
+        ProposalTrackEdit::AddCandidate { workflow_id, candidate_label, model } => {
+            let id = tracks.iter().map(|track| track.id).max().unwrap_or(1)
+                .checked_add(1).ok_or_else(|| EngineError::Other("No more track IDs are available.".into()))?;
+            let template = tracks.iter().find(|t| workflow_id.is_none() || t.workflow_id == workflow_id);
+            let name = template.map(|t| t.name.clone()).unwrap_or_default();
+            let stages = template.map(|t| t.stages.clone()).unwrap_or_default();
+            let wf = workflow_id.or_else(|| template.and_then(|t| t.workflow_id.clone()));
+            tracks.push(ProposalTrack {
+                id,
+                name,
+                workflow_id: wf,
+                candidate_label,
+                stages,
+                implementer: Some(model),
+                ..Default::default()
+            });
+        }
+        ProposalTrackEdit::SetStages { track_id, stages } => {
+            let index = track(track_id)?;
+            tracks[index].stages = stages;
         }
         ProposalTrackEdit::Remove { track_id } => {
             let index = track(track_id)?;
@@ -635,6 +688,9 @@ impl ProjectTasksHost {
         }
         if role.active_workflow_id.is_none() {
             role.active_workflow_id.clone_from(&settings.global.active_workflow_id);
+        }
+        if role.slants.is_empty() {
+            role.slants.clone_from(&settings.global.slants);
         }
         role
     }
@@ -852,11 +908,13 @@ impl ProjectTasksHost {
                 ProposalStageOverride { models: Some(old.models.clone()), ..Default::default() },
             )).collect()
         });
-        let resolve = |track: Option<&zeron_proto::WorkflowTrack>| {
+        let resolve_stages = |stages: &[SdlcStage]| {
             let mut track_settings = settings.clone();
-            track_settings.sdlc_pipeline = track
-                .filter(|track| !track.sdlc_pipeline.is_empty())
-                .map_or_else(|| default_pipeline.clone(), |track| track.sdlc_pipeline.clone());
+            track_settings.sdlc_pipeline = if stages.is_empty() {
+                default_pipeline.clone()
+            } else {
+                stages.to_vec()
+            };
             let mut resolved = track_settings.resolve_pipeline_for(
                 &task.domain, &implementer, &task.verification.commands,
             );
@@ -884,13 +942,108 @@ impl ProjectTasksHost {
             }
             resolved
         };
-        task.sdlc_stages = resolve(workflow.and_then(|wf| wf.tracks.first()));
+
+        // First-class `SlantConfig` expansion: each track binds a workflow, each candidate runs
+        // that workflow with its own model assignments (downstream stages synced from Candidate 1
+        // when `sync_downstream` is true).
+        let slant_key = task.domain.as_key();
+        if let Some(slant) = settings.slants.get(&slant_key)
+            && !slant.tracks.is_empty()
+            && task.sdlc_tracks.is_empty()
+        {
+            let mut next_id = 1u32;
+            let mut expanded = Vec::new();
+            for binding in &slant.tracks {
+                let wf = settings.find_workflow(&binding.workflow_id);
+                let wf_name = wf.map(|w| w.name.clone()).unwrap_or_else(|| binding.workflow_id.clone());
+                let base_stages = resolve_stages(wf.map(|w| w.effective_stages()).unwrap_or(&[]));
+                let primary_models = binding.candidates.first().map(|c| &c.stage_models);
+                let candidates: Vec<&zeron_proto::SlantCandidate> = binding.candidates.iter().collect();
+                if candidates.is_empty() {
+                    let impl_slot = base_stages
+                        .iter()
+                        .find(|st| st.kind == SdlcStageKind::Work)
+                        .and_then(|st| st.models.first().cloned())
+                        .or_else(|| Some(implementer.clone()));
+                    expanded.push(ProposalTrack {
+                        id: next_id,
+                        name: wf_name,
+                        workflow_id: Some(binding.workflow_id.clone()),
+                        candidate_label: Some("Candidate 1".into()),
+                        stages: base_stages,
+                        implementer: impl_slot,
+                        ..Default::default()
+                    });
+                    next_id += 1;
+                } else {
+                    for (cand_idx, cand) in candidates.iter().enumerate() {
+                        let mut stages = base_stages.clone();
+                        for stage in &mut stages {
+                            let assigned = cand.stage_models.get(&stage.id).filter(|m| !m.is_empty());
+                            let synced = if binding.sync_downstream && stage.kind != SdlcStageKind::Work {
+                                primary_models.and_then(|pm| pm.get(&stage.id)).filter(|m| !m.is_empty())
+                            } else {
+                                None
+                            };
+                            if let Some(models) = synced.or(assigned) {
+                                stage.models.clone_from(models);
+                            }
+                        }
+                        let work_models = stages
+                            .iter()
+                            .find(|st| st.kind == SdlcStageKind::Work)
+                            .map(|st| st.models.clone())
+                            .unwrap_or_default();
+                        let label = if cand.label.trim().is_empty() {
+                            format!("Candidate {}", cand_idx + 1)
+                        } else {
+                            cand.label.clone()
+                        };
+                        expanded.push(ProposalTrack {
+                            id: next_id,
+                            name: wf_name.clone(),
+                            workflow_id: Some(binding.workflow_id.clone()),
+                            candidate_label: Some(label),
+                            stages,
+                            implementer: work_models.first().cloned().or_else(|| Some(implementer.clone())),
+                            implementers: if work_models.len() > 1 { work_models } else { Vec::new() },
+                            ..Default::default()
+                        });
+                        next_id += 1;
+                    }
+                }
+            }
+            if let Some(first) = expanded.first() {
+                task.sdlc_stages.clone_from(&first.stages);
+                if task.workflow_id.is_none() {
+                    task.workflow_id.clone_from(&first.workflow_id);
+                }
+            }
+            task.sdlc_tracks = expanded;
+            return;
+        }
+
+        let resolve = |track: Option<&zeron_proto::WorkflowTrack>| {
+            resolve_stages(track.map_or(&[], |t| t.sdlc_pipeline.as_slice()))
+        };
+        let first_wf_stages = workflow.map(|wf| wf.effective_stages()).unwrap_or(&[]);
+        task.sdlc_stages = if !first_wf_stages.is_empty() {
+            resolve_stages(first_wf_stages)
+        } else {
+            resolve(workflow.and_then(|wf| wf.tracks.first()))
+        };
         for track in &mut task.sdlc_tracks {
             if let Some(authored) = track.id.checked_sub(1)
                 .and_then(|index| workflow?.tracks.get(index as usize))
             {
                 track.name.clone_from(&authored.name);
                 track.stages = resolve(Some(authored));
+            } else if let Some(wf_id) = &track.workflow_id
+                && let Some(wf) = settings.find_workflow(wf_id)
+                && track.stages.is_empty()
+            {
+                track.name.clone_from(&wf.name);
+                track.stages = resolve_stages(wf.effective_stages());
             }
         }
     }
@@ -1215,10 +1368,30 @@ impl ProjectTasksHost {
             }
         }
         let previous = self.mutate_doc(project_id, |doc| {
-            let existing: Vec<_> = doc.snapshot().tasks.into_iter()
-                .filter(|t| t.origin_proposal_id == proposal_id).collect();
+            let snap = doc.snapshot();
+            let existing: Vec<_> = snap.tasks.iter()
+                .filter(|t| t.origin_proposal_id == proposal_id)
+                .cloned()
+                .collect();
             if !existing.is_empty() { return Ok(Some(existing)); }
             validate_plan(doc, &created)?;
+            // Supersede earlier unapproved `Proposed` drafts from the same chat so retries
+            // and re-plans never accumulate duplicate Backlog items.
+            if origin_chat_id != "standalone" {
+                let referenced: std::collections::HashSet<&str> = created
+                    .iter()
+                    .flat_map(|t| t.declared_deps.iter().map(String::as_str))
+                    .collect();
+                for old in &snap.tasks {
+                    if old.status == TaskStatus::Proposed
+                        && old.origin_chat_id == origin_chat_id
+                        && old.origin_proposal_id != proposal_id
+                        && !referenced.contains(old.id.as_str())
+                    {
+                        doc.remove_task(&old.id)?;
+                    }
+                }
+            }
             doc.upsert_tasks(&created)?;
             Ok(None)
         })?;
@@ -1412,32 +1585,58 @@ impl ProjectTasksHost {
                 task.workflow_id = Some(wf_id);
                 task.sdlc_overrides = Some(BTreeMap::new());
                 let fallback_impl = primary_implementer_of(&task.execution).ok();
-                task.sdlc_tracks = wf
-                    .tracks
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, track)| {
-                        let mut track_role = effective.clone();
-                        if !track.sdlc_pipeline.is_empty() {
-                            track_role.sdlc_pipeline = track.sdlc_pipeline.clone();
-                        }
-                        let impl_slot = fallback_impl.as_ref().and_then(|fb| {
-                            let resolved = track_role.resolve_pipeline_for(
-                                &task.domain,
-                                fb,
-                                &task.verification.commands,
-                            );
-                            resolved.iter().find(|st| st.id == "implementation" && st.kind == SdlcStageKind::Work)
-                                .or_else(|| resolved.iter().find(|st| st.kind == SdlcStageKind::Work))
-                                .and_then(|st| st.models.first().cloned())
-                        });
-                        ProposalTrack {
-                            id: (idx + 1) as u32,
-                            implementer: impl_slot,
-                            ..Default::default()
-                        }
-                    })
-                    .collect();
+                if !wf.stages.is_empty() || wf.tracks.is_empty() {
+                    let mut track_role = effective.clone();
+                    if !wf.stages.is_empty() {
+                        track_role.sdlc_pipeline = wf.stages.clone();
+                    }
+                    let impl_slot = fallback_impl.as_ref().and_then(|fb| {
+                        let resolved = track_role.resolve_pipeline_for(
+                            &task.domain,
+                            fb,
+                            &task.verification.commands,
+                        );
+                        resolved.iter().find(|st| st.id == "implementation" && st.kind == SdlcStageKind::Work)
+                            .or_else(|| resolved.iter().find(|st| st.kind == SdlcStageKind::Work))
+                            .and_then(|st| st.models.first().cloned())
+                    });
+                    task.sdlc_tracks = vec![ProposalTrack {
+                        id: 1,
+                        name: wf.name.clone(),
+                        workflow_id: Some(wf.id.clone()),
+                        candidate_label: Some("Candidate 1".into()),
+                        implementer: impl_slot,
+                        ..Default::default()
+                    }];
+                } else {
+                    task.sdlc_tracks = wf
+                        .tracks
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, track)| {
+                            let mut track_role = effective.clone();
+                            if !track.sdlc_pipeline.is_empty() {
+                                track_role.sdlc_pipeline = track.sdlc_pipeline.clone();
+                            }
+                            let impl_slot = fallback_impl.as_ref().and_then(|fb| {
+                                let resolved = track_role.resolve_pipeline_for(
+                                    &task.domain,
+                                    fb,
+                                    &task.verification.commands,
+                                );
+                                resolved.iter().find(|st| st.id == "implementation" && st.kind == SdlcStageKind::Work)
+                                    .or_else(|| resolved.iter().find(|st| st.kind == SdlcStageKind::Work))
+                                    .and_then(|st| st.models.first().cloned())
+                            });
+                            ProposalTrack {
+                                id: (idx + 1) as u32,
+                                workflow_id: Some(wf.id.clone()),
+                                implementer: impl_slot,
+                                ..Default::default()
+                            }
+                        })
+                        .collect();
+                }
                 needs_resolve = true;
             }
             if needs_resolve {
@@ -1596,6 +1795,42 @@ impl ProjectTasksHost {
             });
         }
         Ok(approved)
+    }
+
+    /// Re-queue a `Failed` or `NeedsDecision` task back to `PendingTriage` without creating a duplicate.
+    pub fn retry_task(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        note: Option<String>,
+    ) -> Result<ProjectTask, EngineError> {
+        let now = now_ms();
+        let task = self.mutate_doc(project_id, |doc| {
+            let mut task = doc
+                .get_task(task_id)
+                .ok_or_else(|| EngineError::Other(format!("task '{task_id}' not found")))?;
+            if task.project_id != project_id {
+                return Err(EngineError::Other(format!("task '{task_id}' does not belong to project '{project_id}'")));
+            }
+            if !matches!(task.status, TaskStatus::Failed { .. } | TaskStatus::NeedsDecision) {
+                return Err(EngineError::Other("Only Failed or NeedsDecision tasks can be retried.".into()));
+            }
+            task.status = TaskStatus::PendingTriage;
+            task.closure = None;
+            task.stop_intent = None;
+            if let Some(note) = note {
+                task.manager_note = Some(note);
+            }
+            task.version = task.version.saturating_add(1);
+            task.updated_at = now;
+            doc.upsert_task(&task)?;
+            Ok(task)
+        })?;
+        self.emit_event(ProjectTaskEvent::TasksApproved {
+            project_id: project_id.to_owned(),
+            task_ids: vec![task.id.clone()],
+        });
+        Ok(task)
     }
 
     pub fn cancel_task(
@@ -2794,6 +3029,8 @@ mod tests {
         settings.global.workflows = vec![zeron_proto::WorkflowPreset {
             id: "wf-compare".into(),
             name: "Full vs Lean Compare".into(),
+            stages: Vec::new(),
+            required_outputs: Vec::new(),
             tracks: vec![
                 zeron_proto::WorkflowTrack {
                     id: "track-a".into(),
@@ -3386,5 +3623,209 @@ mod tests {
         assert_eq!(paused.stop_intent.as_ref().unwrap().state, StopState::Paused);
         assert!(paused.pending_effects.is_empty());
         assert_eq!(paused.status, TaskStatus::NeedsHumanReview);
+    }
+
+    #[test]
+    fn propose_subtasks_supersedes_unapproved_proposals_in_same_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, _, host) = make_test_host(&dir);
+        let batch = |label: &str| {
+            (1..=3)
+                .map(|i| ProposedTaskInput {
+                    title: format!("{label} task {i}"),
+                    domain: TaskDomain::General,
+                    goal: format!("Goal {i}"),
+                    acceptance_criteria: Vec::new(),
+                    architectural_assumptions: Vec::new(),
+                    expected_paths: Vec::new(),
+                    depends_on: Vec::new(),
+                    execution: None,
+                    verification: None,
+                    auto_merge: None,
+                    priority: None,
+                })
+                .collect()
+        };
+
+        host.propose_subtasks("proj-1", "chat-orch", Some("turn-1"), batch("v1"), None).unwrap();
+        host.propose_subtasks("proj-1", "chat-orch", Some("turn-2"), batch("v2"), None).unwrap();
+        host.propose_subtasks("proj-1", "chat-orch", Some("turn-3"), batch("v3"), None).unwrap();
+
+        let snap = host.snapshot("proj-1").unwrap();
+        assert_eq!(snap.tasks.len(), 3, "expected only latest batch, got {}", snap.tasks.len());
+        assert!(snap.tasks.iter().all(|t| t.title.starts_with("v3 ")));
+    }
+
+    #[test]
+    fn slant_config_expands_tracks_and_candidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, _, host) = make_test_host(&dir);
+        let slot = |harness, model: &str| ModelSlot {
+            harness,
+            model: model.into(),
+            effort: None,
+            fast: None,
+            device_target: None,
+        };
+        let mut settings = host.settings();
+        settings.global.workflows = vec![
+            zeron_proto::WorkflowPreset {
+                id: "wf-ui".into(),
+                name: "UI Feature".into(),
+                stages: vec![
+                    zeron_proto::SdlcStage {
+                        id: "impl".into(),
+                        name: "Implement".into(),
+                        kind: SdlcStageKind::Work,
+                        ..Default::default()
+                    },
+                    zeron_proto::SdlcStage {
+                        id: "review".into(),
+                        name: "Review".into(),
+                        kind: SdlcStageKind::Review,
+                        ..Default::default()
+                    },
+                ],
+                required_outputs: vec!["Screenshots".into()],
+                tracks: Vec::new(),
+            },
+            zeron_proto::WorkflowPreset {
+                id: "wf-fast".into(),
+                name: "Fast Prototype".into(),
+                stages: vec![zeron_proto::SdlcStage {
+                    id: "impl".into(),
+                    name: "Implement".into(),
+                    kind: SdlcStageKind::Work,
+                    ..Default::default()
+                }],
+                required_outputs: Vec::new(),
+                tracks: Vec::new(),
+            },
+        ];
+
+        // Case 1: 1 workflow x 2 candidates
+        settings.global.slants.insert(
+            "frontend".into(),
+            zeron_proto::SlantConfig {
+                guidance: "UI work".into(),
+                tracks: vec![zeron_proto::SlantTrackBinding {
+                    id: "t1".into(),
+                    workflow_id: "wf-ui".into(),
+                    sync_downstream: true,
+                    candidates: vec![
+                        zeron_proto::SlantCandidate {
+                            id: "c1".into(),
+                            label: "Primary".into(),
+                            stage_models: BTreeMap::from([
+                                ("impl".into(), vec![slot(HarnessId::ClaudeCode, "claude-sonnet-4-6")]),
+                                ("review".into(), vec![slot(HarnessId::Codex, "gpt-5.3")]),
+                            ]),
+                        },
+                        zeron_proto::SlantCandidate {
+                            id: "c2".into(),
+                            label: "Alt".into(),
+                            stage_models: BTreeMap::from([
+                                ("impl".into(), vec![slot(HarnessId::Codex, "gpt-5.3")]),
+                            ]),
+                        },
+                    ],
+                }],
+            },
+        );
+        host.set_settings(settings.clone()).unwrap();
+
+        let mk_input = |domain| ProposedTaskInput {
+            title: "Build view".into(),
+            domain,
+            goal: "Build it".into(),
+            acceptance_criteria: Vec::new(),
+            architectural_assumptions: Vec::new(),
+            expected_paths: Vec::new(),
+            depends_on: Vec::new(),
+            execution: None,
+            verification: None,
+            auto_merge: None,
+            priority: None,
+        };
+        let (_, created) = host.propose_subtasks("proj-1", "standalone", None, vec![mk_input(TaskDomain::Frontend)], None).unwrap();
+        let tracks = &created[0].sdlc_tracks;
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].workflow_id.as_deref(), Some("wf-ui"));
+        assert_eq!(tracks[1].workflow_id.as_deref(), Some("wf-ui"));
+        assert_eq!(tracks[0].implementer.as_ref().map(|m| m.model.as_str()), Some("claude-sonnet-4-6"));
+        assert_eq!(tracks[1].implementer.as_ref().map(|m| m.model.as_str()), Some("gpt-5.3"));
+        // Downstream review synced from Candidate 1
+        assert_eq!(tracks[1].stages[1].models[0].model, "gpt-5.3");
+
+        // Case 2: 2 workflows (Track 1: 2 candidates, Track 2: 1 candidate) => 3 ProposalTrack entries
+        settings.global.slants.get_mut("frontend").unwrap().tracks.push(
+            zeron_proto::SlantTrackBinding {
+                id: "t2".into(),
+                workflow_id: "wf-fast".into(),
+                sync_downstream: true,
+                candidates: vec![zeron_proto::SlantCandidate {
+                    id: "c3".into(),
+                    label: "Proto".into(),
+                    stage_models: BTreeMap::from([
+                        ("impl".into(), vec![slot(HarnessId::Antigravity, "gemini-pro")]),
+                    ]),
+                }],
+            },
+        );
+        host.set_settings(settings).unwrap();
+        let (_, created2) = host.propose_subtasks("proj-1", "standalone", None, vec![mk_input(TaskDomain::Frontend)], None).unwrap();
+        let t2 = &created2[0].sdlc_tracks;
+        assert_eq!(t2.len(), 3);
+        assert_eq!(t2[0].workflow_id.as_deref(), Some("wf-ui"));
+        assert_eq!(t2[1].workflow_id.as_deref(), Some("wf-ui"));
+        assert_eq!(t2[2].workflow_id.as_deref(), Some("wf-fast"));
+        assert_eq!(t2[2].implementer.as_ref().map(|m| m.model.as_str()), Some("gemini-pro"));
+    }
+
+    #[test]
+    fn retry_task_requeues_failed_without_duplicating() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, _, host) = make_test_host(&dir);
+        let (_, created) = host
+            .propose_subtasks(
+                "proj-1",
+                "standalone",
+                None,
+                vec![ProposedTaskInput {
+                    title: "Audit".into(),
+                    domain: TaskDomain::General,
+                    goal: "Audit empty states".into(),
+                    acceptance_criteria: Vec::new(),
+                    architectural_assumptions: Vec::new(),
+                    expected_paths: Vec::new(),
+                    depends_on: Vec::new(),
+                    execution: None,
+                    verification: None,
+                    auto_merge: None,
+                    priority: None,
+                }],
+                None,
+            )
+            .unwrap();
+        let id = created[0].id.clone();
+        host.mutate_doc("proj-1", |doc| {
+            let mut t = doc.get_task(&id).unwrap();
+            t.status = TaskStatus::Failed { reason: "worktree error".into() };
+            t.closure = Some(TaskClosure {
+                kind: TaskClosureKind::ManualComplete,
+                actor: "u".into(),
+                closed_at: 1,
+                attempt_generation: 0,
+            });
+            doc.upsert_task(&t)?;
+            Ok(())
+        })
+        .unwrap();
+
+        let retried = host.retry_task("proj-1", &id, Some("Retry after fix".into())).unwrap();
+        assert_eq!(retried.status, TaskStatus::PendingTriage);
+        assert!(retried.closure.is_none());
+        assert_eq!(retried.manager_note.as_deref(), Some("Retry after fix"));
+        assert_eq!(host.snapshot("proj-1").unwrap().tasks.len(), 1);
     }
 }

@@ -43,29 +43,46 @@ if not M.zeron_projects_switch and not M.zeron_projects:peek() then
 	M.zeron_projects:set(true)
 end
 M.project_popup = ui.state("shell_project_popup", nil :: { project: string, tool: string }?)
+export type ProjectItem = { project: string, tool: string, id: string }
+M.project_sidebar_tool = ui.state("shell_project_sidebar_tool", {} :: { [string]: string })
+M.project_item = ui.state("shell_project_item", nil :: ProjectItem?)
 M.tool_project = ui.computed(function(): string?
 	local popup = M.project_popup:get()
 	return if popup then popup.project else M.project:get()
 end)
 
-function M.show_project_threads()
-	if M.project_popup:peek() then
-		M.project_popup:set(nil)
-	else
-		M.project_tool:set("threads")
-	end
-end
-
 -- The app-level destination is independent of the chat route and the
 -- project toolbar view. Scheduled and global pull requests can therefore
 -- replace the workspace without changing the selected chat or its draft.
 M.destination = ui.persist("shell_workspace_destination", "home")
+if M.destination:peek() == "project_tools" or (M.destination:peek() == "project_item" and M.project_item:peek() == nil) then
+	M.destination:set("home")
+end
 function M.open_workspace(destination: string)
 	ui.batch(function()
 		route.return_to_chat()
 		M.destination:set(destination)
 		M.collapsed:set(false)
 	end)
+end
+
+function M.open_project_item(project: string, tool: string, id: string)
+	ui.batch(function()
+		route.return_to_chat()
+		M.project_item:set({ project = project, tool = tool, id = id })
+		M.destination:set("project_item")
+	end)
+end
+
+function M.show_project_threads()
+	if M.destination:peek() == "project_item" then
+		M.destination:set("home")
+	end
+	if M.project_popup:peek() then
+		M.project_popup:set(nil)
+	else
+		M.project_tool:set("threads")
+	end
 end
 
 M.include_project_chats = ui.persist("shell_workspace_include_project_chats", false)

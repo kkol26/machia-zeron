@@ -4,6 +4,10 @@
 
 Baseline inspected 14 December 2026 in the working tree, including pending edits. Paths below are relative to this document. Existing functionality and proposed contracts are distinguished so a slice can start without assuming future components exist.
 
+**22 December update.** The baseline below is historical. Selection and delivery are separate in the local engine. Apply the [initiative contract](initiatives.md) to project state, model budgets, handover and execution authority. The transport client and room exist, but end-to-end project sync and distributed grants still need implementation and proof.
+
+For current storage ownership, replica isolation, access checks, lifecycle and rollout, follow [native multiplayer coordination](coordination.md). Its M1 boundary supersedes any earlier suggestion to import shared rows into the runnable local document.
+
 ## Where to change the current system
 
 | Current code | Observation and next boundary |

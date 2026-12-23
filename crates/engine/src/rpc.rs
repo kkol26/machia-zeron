@@ -978,6 +978,8 @@ enum MutateParams {
 
 #[derive(Clone)]
 pub struct EngineRpc {
+    project_sharing: Option<crate::project_sharing::ProjectSharing>,
+    project_coordination: Option<crate::project_coordination::ProjectCoordination>,
     voice: crate::voice::VoiceManager,
     sessions: SessionsEngine,
     doc_host: DocHost,
@@ -1049,6 +1051,8 @@ impl EngineRpc {
         let github = GitHubCli::new().with_store(repos.data_dir());
         Self {
             voice: sessions.voice_manager(),
+            project_sharing: None,
+            project_coordination: None,
             sessions,
             doc_host,
             workspace,
@@ -1126,6 +1130,19 @@ impl EngineRpc {
     /// Attach the auth service (AuthStatus + AuthRpc mutations).
     pub fn with_auth(mut self, auth: Auth) -> Self {
         self.auth = Some(auth);
+        self
+    }
+
+    pub(crate) fn with_project_sharing(mut self, sharing: crate::project_sharing::ProjectSharing) -> Self {
+        self.project_sharing = Some(sharing);
+        self
+    }
+
+    pub(crate) fn with_project_coordination(
+        mut self,
+        coordination: crate::project_coordination::ProjectCoordination,
+    ) -> Self {
+        self.project_coordination = Some(coordination);
         self
     }
 
@@ -2964,6 +2981,7 @@ fn forwardable(method: &str) -> bool {
             | methods::COMPLETE_PROJECT_TASK
             | methods::STOP_PROJECT_TASK
             | methods::RESUME_PROJECT_TASK
+            | methods::RETRY_PROJECT_TASK
             | methods::REVISE_TASK_STAGE
             | methods::REMOVE_TASK_FROM_BOARD
             | methods::RESTORE_TASK_TO_BOARD
@@ -3771,6 +3789,150 @@ impl RpcService for EngineRpc {
         // An agent's chats: capped at its own access, runs as the chat is
         // set, attributed by Zeron (rpc/agent_gate.rs). Before forwarding.
         let params = self.agent_gate(method, params)?;
+        if method == "ProjectSharing" {
+            if !zeron_rpc::caller().is_local() {
+                return Err(RpcError::Failed("Project sharing requires this device's window".into()));
+            }
+            let auth = self.auth()?;
+            let Some(sharing) = self.project_sharing.as_ref().filter(|_| crate::project_sharing::ProjectSharing::enabled(auth)) else {
+                return RpcReply::value(&serde_json::json!({"status":"disabled"}));
+            };
+            let checkout = params.get("checkoutId").and_then(|id| id.as_str()).unwrap_or("");
+            let Some(space) = self.workspace.space(checkout).map_err(|e| RpcError::Failed(e.to_string()))?
+                .filter(|space| space.device_id == self.doc_host.device_id())
+            else {
+                return Err(RpcError::BadParams("Choose a project on this device".into()));
+            };
+            let mut params = params;
+            let local_id = space.repository_id.unwrap_or_else(|| space.id.clone());
+            let runtime = self.project_coordination.clone().map(|coord| (coord,local_id.clone(),space.path.into()));
+            params["checkoutId"] = serde_json::json!(space.checkout_id.unwrap_or(space.id));
+            let mut value = Box::pin(sharing.dispatch(auth, self.doc_host.device_id(), params, runtime)).await
+                .map_err(RpcError::Failed)?;
+            if value.get("status").and_then(|s| s.as_str()) == Some("connected")
+                && let Some(coord) = &self.project_coordination
+                && value.pointer("/access/member/permissions/boardRead").and_then(serde_json::Value::as_bool) == Some(true)
+            {
+                let viewer = auth.user_id().unwrap_or_default();
+                let is_owner = value.pointer("/access/member/role").and_then(|v| v.as_str()) == Some("owner");
+                if let Ok(summary) = coord.summary(&local_id, &viewer, is_owner, None) {
+                    value["coordination"] = summary;
+                }
+            }
+            return RpcReply::value(&value);
+        }
+        if method == "ProjectCoordination" {
+            if !zeron_rpc::caller().is_local() {
+                return Err(RpcError::Failed("Project coordination requires this device's window".into()));
+            }
+            let Some(coord) = self.project_coordination.as_ref() else {
+                return RpcReply::value(&serde_json::json!({"attached": false}));
+            };
+            let project_id = params
+                .get("projectId")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default");
+            let action = params.get("action").and_then(|v| v.as_str()).unwrap_or("summary");
+            let viewer = self.auth().ok().and_then(|a| a.user_id()).unwrap_or_default();
+            let local = coord.local_room_id(project_id, &viewer).map_err(RpcError::Failed)?
+                .ok_or_else(|| RpcError::Failed("No connected project room".into()))?;
+            let project_id = local.as_str();
+            let room = coord.room(project_id).map_err(RpcError::Failed)?
+                .ok_or_else(|| RpcError::Failed("Project detached".into()))?;
+            let is_owner = room.owner;
+            let reply = match action {
+                "summary" => coord
+                    .summary(project_id, &viewer, is_owner, None)
+                    .map_err(RpcError::Failed)?,
+                "setRollout" => {
+                    let raw = params.get("flags").cloned().ok_or_else(|| {
+                        RpcError::BadParams("missing flags object".into())
+                    })?;
+                    let flags: crate::project_coordination::RolloutFlags =
+                        serde_json::from_value(raw)
+                            .map_err(|e| RpcError::BadParams(e.to_string()))?;
+                    let flags = room.client.set_rollout(&room.auth, &serde_json::json!(flags)).await.map_err(RpcError::Failed)?;
+                    let flags = serde_json::from_value(flags).map_err(|e| RpcError::Failed(e.to_string()))?;
+                    let saved = coord
+                        .set_rollout_flags(project_id, flags)
+                        .map_err(RpcError::Failed)?;
+                    serde_json::json!({ "ok": true, "rollout": saved })
+                }
+                "voteDecision" => {
+                    let decision_id = params
+                        .get("decisionId")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| RpcError::BadParams("missing decisionId".into()))?;
+                    let version = params
+                        .get("version")
+                        .and_then(|v| v.as_u64())
+                        .ok_or_else(|| RpcError::BadParams("missing version".into()))?
+                        as u32;
+                    let approve = params
+                        .get("approve")
+                        .and_then(|v| v.as_bool())
+                        .ok_or_else(|| RpcError::BadParams("missing approve".into()))?;
+                    let rationale = params
+                        .get("rationale")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned);
+                    let (decision, conflict) = coord
+                        .vote_decision(
+                            project_id,
+                            decision_id,
+                            version,
+                            zeron_proto::multiplayer::DecisionVote {
+                                actor_id: viewer,
+                                decision_version: version,
+                                approve,
+                                rationale,
+                                voted_at_ms: chrono::Utc::now().timestamp_millis(),
+                            },
+                        )
+                        .map_err(RpcError::Failed)?;
+                    serde_json::json!({ "ok": true, "decision": decision, "conflict": conflict })
+                }
+                "overrideDecision" => {
+                    let decision_id = params
+                        .get("decisionId")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| RpcError::BadParams("missing decisionId".into()))?;
+                    let rationale = params
+                        .get("rationale")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("explicit override");
+                    let strict = params
+                        .get("strictConsensus")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let decision = coord
+                        .override_decision(project_id, decision_id, &viewer, rationale, strict)
+                        .map_err(RpcError::Failed)?;
+                    serde_json::json!({ "ok": true, "decision": decision })
+                }
+                "listDecisions" => {
+                    let items = coord
+                        .list_decisions_summary(project_id, &viewer, is_owner)
+                        .map_err(RpcError::Failed)?;
+                    serde_json::json!({ "items": items })
+                }
+                "listScopes" => {
+                    let items = coord
+                        .list_scopes_summary(project_id)
+                        .map_err(RpcError::Failed)?;
+                    serde_json::json!({ "items": items })
+                }
+                "listReceipts" => {
+                    let items = coord
+                        .list_receipts_summary(project_id)
+                        .map_err(RpcError::Failed)?;
+                    serde_json::json!({ "items": items })
+                }
+                other => return Err(RpcError::BadParams(format!("unknown coordination action: {other}"))),
+            };
+            return RpcReply::value(&reply);
+        }
         // Machine stats: answered here, or asked of another of the
         // account's devices with its own deadline and error words.
         if method == methods::DEVICE_STATS {
@@ -3893,6 +4055,18 @@ impl RpcService for EngineRpc {
             Box::pin(plugins.retire_signing_key()).await;
         }
         if AuthRpc::handles(method) {
+            let _sharing_suspension = if method == methods::SIGN_OUT
+                && let Some(sharing) = &self.project_sharing
+                && let Some(account) = self.auth()?.user_id()
+            {
+                let suspension = sharing.suspend();
+                if let Err(error) = Box::pin(sharing.signed_out(&account)).await {
+                    tracing::warn!(%error, "failed to clear project sharing cache on sign-out");
+                }
+                Some(suspension)
+            } else {
+                None
+            };
             return AuthRpc::new(self.auth()?.clone())
                 .handle(method, params)
                 .await;
@@ -6544,6 +6718,179 @@ impl RpcService for EngineRpc {
                     .resume_task(&p.project_id, &p.task_id, p.expected_version)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&task)
+            }
+            methods::RETRY_PROJECT_TASK => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    project_id: String,
+                    task_id: String,
+                    #[serde(default)]
+                    note: Option<String>,
+                }
+                let p: Params = parse_params(params)?;
+                let host = self
+                    .project_tasks
+                    .as_ref()
+                    .ok_or_else(|| RpcError::Failed("project tasks not available".into()))?;
+                let task = host
+                    .retry_task(&p.project_id, &p.task_id, p.note)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&task)
+            }
+            methods::QUERY_ACTIVE_SCOPES => {
+                #[derive(Deserialize, Default)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    project_id: Option<String>,
+                    track_id: Option<String>,
+                    cursor: Option<String>,
+                    limit: Option<usize>,
+                }
+                let p: Params = parse_params(params).unwrap_or_default();
+                let Some(coord) = self.project_coordination.as_ref() else {
+                    let page: zeron_proto::multiplayer::ContextQueryPage<serde_json::Value> =
+                        zeron_proto::multiplayer::ContextQueryPage::unavailable(
+                            "coordination service not available",
+                        );
+                    return RpcReply::value(&page);
+                };
+                let project_id = p.project_id.unwrap_or_else(|| "default".to_owned());
+                let page = coord
+                    .query_active_scopes(&project_id, p.track_id.as_deref(), p.cursor.as_deref(), p.limit)
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&page)
+            }
+            methods::QUERY_DECISIONS => {
+                #[derive(Deserialize, Default)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    project_id: Option<String>,
+                    cursor: Option<String>,
+                    limit: Option<usize>,
+                    active_only: Option<bool>,
+                    include_history: Option<bool>,
+                }
+                let p: Params = parse_params(params).unwrap_or_default();
+                let Some(coord) = self.project_coordination.as_ref() else {
+                    let page: zeron_proto::multiplayer::ContextQueryPage<serde_json::Value> =
+                        zeron_proto::multiplayer::ContextQueryPage::unavailable(
+                            "coordination service not available",
+                        );
+                    return RpcReply::value(&page);
+                };
+                let viewer = self.auth().ok().and_then(|a| a.user_id()).unwrap_or_default();
+                let project_id = p.project_id.unwrap_or_else(|| "default".to_owned());
+                let page = coord
+                    .query_decisions(
+                        &project_id,
+                        &viewer,
+                        false,
+                        p.active_only.unwrap_or(true),
+                        p.include_history.unwrap_or(false),
+                        p.cursor.as_deref(),
+                        p.limit,
+                    )
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&page)
+            }
+            methods::QUERY_SYMBOL_CHANGES => {
+                #[derive(Deserialize, Default)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    project_id: Option<String>,
+                    track_id: Option<String>,
+                    path: Option<String>,
+                    cursor: Option<String>,
+                    limit: Option<usize>,
+                }
+                let p: Params = parse_params(params).unwrap_or_default();
+                let Some(coord) = self.project_coordination.as_ref() else {
+                    let page: zeron_proto::multiplayer::ContextQueryPage<serde_json::Value> =
+                        zeron_proto::multiplayer::ContextQueryPage::unavailable(
+                            "coordination service not available",
+                        );
+                    return RpcReply::value(&page);
+                };
+                let viewer = self.auth().ok().and_then(|a| a.user_id()).unwrap_or_default();
+                let project_id = p.project_id.unwrap_or_else(|| "default".to_owned());
+                let page = coord
+                    .query_symbol_changes(
+                        &project_id,
+                        &viewer,
+                        false,
+                        p.track_id.as_deref(),
+                        p.path.as_deref(),
+                        p.cursor.as_deref(),
+                        p.limit,
+                    )
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&page)
+            }
+            methods::QUERY_RECENT_INTEGRATIONS => {
+                #[derive(Deserialize, Default)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    project_id: Option<String>,
+                    status: Option<String>,
+                    cursor: Option<String>,
+                    limit: Option<usize>,
+                }
+                let p: Params = parse_params(params).unwrap_or_default();
+                let Some(coord) = self.project_coordination.as_ref() else {
+                    let page: zeron_proto::multiplayer::ContextQueryPage<serde_json::Value> =
+                        zeron_proto::multiplayer::ContextQueryPage::unavailable(
+                            "coordination service not available",
+                        );
+                    return RpcReply::value(&page);
+                };
+                let project_id = p.project_id.unwrap_or_else(|| "default".to_owned());
+                let page = coord
+                    .query_recent_integrations(
+                        &project_id,
+                        p.status.as_deref(),
+                        p.cursor.as_deref(),
+                        p.limit,
+                    )
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&page)
+            }
+            methods::QUERY_PROJECT_DEPENDENCIES => {
+                #[derive(Deserialize, Default)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    project_id: Option<String>,
+                    cursor: Option<String>,
+                    limit: Option<usize>,
+                }
+                let p: Params = parse_params(params).unwrap_or_default();
+                let Some(host) = self.project_tasks.as_ref() else {
+                    let page: zeron_proto::multiplayer::ContextQueryPage<serde_json::Value> =
+                        zeron_proto::multiplayer::ContextQueryPage::unavailable(
+                            "project tasks not available",
+                        );
+                    return RpcReply::value(&page);
+                };
+                let project_id = p.project_id.unwrap_or_else(|| "default".to_owned());
+                let snap = host
+                    .snapshot(&project_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let deps: Vec<serde_json::Value> = snap
+                    .tasks
+                    .into_iter()
+                    .map(|t| {
+                        serde_json::json!({
+                            "taskId": t.id,
+                            "title": t.title,
+                            "status": t.status,
+                            "dependsOn": t.all_dependencies().cloned().collect::<Vec<_>>(),
+                            "dependencyEdges": t.dependency_edges,
+                            "sourceLink": format!("machia://task/{}", t.id),
+                        })
+                    })
+                    .collect();
+                let page = crate::context_briefing::paginate(&deps, p.cursor.as_deref(), p.limit);
+                RpcReply::value(&page)
             }
             methods::REVISE_TASK_STAGE => {
                 #[derive(Deserialize)]

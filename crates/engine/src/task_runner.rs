@@ -43,6 +43,54 @@ pub struct TaskRunner {
 
 /// Keep the workflow identity separate from the unique execution slot.
 /// Multiple workers can share one set of checks without becoming new workflows.
+const NON_GIT_FALLBACK_NOTICE: &str = "No Git repository detected — ran primary candidate only.";
+
+/// When a workspace has no Git repository (no base commit), downgrade multi-candidate
+/// or multi-track execution to the primary candidate instead of failing.
+fn fallback_non_git_tracks(
+    active_tracks: &mut Vec<(u32, ProposalTrack)>,
+    has_git_base: bool,
+) -> Option<&'static str> {
+    if !has_git_base && active_tracks.len() > 1 {
+        active_tracks.truncate(1);
+        Some(NON_GIT_FALLBACK_NOTICE)
+    } else {
+        None
+    }
+}
+
+fn collect_workflow_output_rules(
+    base_rules: &str,
+    task: &ProjectTask,
+    settings: &zeron_proto::TaskRoleSettings,
+) -> String {
+    let mut extras = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let wf_ids = task
+        .workflow_id
+        .iter()
+        .chain(task.sdlc_tracks.iter().filter_map(|t| t.workflow_id.as_ref()));
+    for wf_id in wf_ids {
+        if let Some(wf) = settings.find_workflow(wf_id) {
+            for out in &wf.required_outputs {
+                let trimmed = out.trim();
+                if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
+                    extras.push(trimmed.to_owned());
+                }
+            }
+        }
+    }
+    if extras.is_empty() {
+        return base_rules.to_owned();
+    }
+    let formatted = format!("Required workflow outputs:\n{}", extras.iter().map(|o| format!("- {o}")).collect::<Vec<_>>().join("\n"));
+    if base_rules.trim().is_empty() {
+        formatted
+    } else {
+        format!("{}\n\n{formatted}", base_rules.trim())
+    }
+}
+
 fn expand_implementation_tracks(
     source: &[ProposalTrack],
     stages: &[ResolvedSdlcStage],
@@ -115,6 +163,7 @@ struct Inner {
     repos: Repos,
     data_dir: PathBuf,
     viewport_focus: ViewportFocus,
+    project_coordination: Option<crate::project_coordination::ProjectCoordination>,
     active_tasks: Mutex<HashSet<TaskId>>,
     active_children: Mutex<HashMap<TaskId, Vec<String>>>,
 }
@@ -141,6 +190,28 @@ impl TaskRunner {
                 repos,
                 data_dir,
                 viewport_focus,
+                project_coordination: None,
+                active_tasks: Mutex::new(HashSet::new()),
+                active_children: Mutex::new(HashMap::new()),
+            }),
+        }
+    }
+
+    pub fn with_project_coordination(
+        self,
+        coordination: crate::project_coordination::ProjectCoordination,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                tasks: self.inner.tasks.clone(),
+                sessions: self.inner.sessions.clone(),
+                doc_host: self.inner.doc_host.clone(),
+                workspace: self.inner.workspace.clone(),
+                registry: self.inner.registry.clone(),
+                repos: self.inner.repos.clone(),
+                data_dir: self.inner.data_dir.clone(),
+                viewport_focus: self.inner.viewport_focus.clone(),
+                project_coordination: Some(coordination),
                 active_tasks: Mutex::new(HashSet::new()),
                 active_children: Mutex::new(HashMap::new()),
             }),
@@ -150,9 +221,25 @@ impl TaskRunner {
     /// Spawn the background scheduler loop driven by `ProjectTaskEvent`.
     pub fn spawn(self) -> tokio::task::JoinHandle<()> {
         let mut rx = self.inner.tasks.subscribe_events();
+        let mut retry = tokio::time::interval(std::time::Duration::from_secs(10));
+        retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         tokio::spawn(async move {
             loop {
-                match rx.recv().await {
+                let event = tokio::select! {
+                    result = rx.recv() => result,
+                    _ = retry.tick() => {
+                        if let Some(coord) = &self.inner.project_coordination {
+                            for id in self.inner.tasks.list_open_project_ids() {
+                                if matches!(coord.room(&id), Ok(Some(_)))
+                                    && coord.rollout_flags(&id).is_ok_and(|flags| flags.shared_dispatch) {
+                                    self.schedule_ready_in_project(&id);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                };
+                match event {
                     Ok(ProjectTaskEvent::TaskCancelled { task_id, .. }) => {
                         self.interrupt_task_children(&task_id);
                     }
@@ -227,27 +314,62 @@ impl TaskRunner {
                     continue;
                 }
             }
-            let claimed = match self.claim_task_for_execution(project_id, &task.id) {
-                Ok(Some(claimed)) => claimed,
-                Ok(None) | Err(_) => {
-                    lock(&self.inner.active_tasks).remove(&task.id);
-                    continue;
-                }
-            };
             let runner = self.clone();
+            let task = task.clone();
             tokio::spawn(async move {
-                let project_id = claimed.project_id.clone();
-                let task_id = claimed.id.clone();
-                let generation = claimed.attempt_generation;
-                if let Err(err) = runner.execute_task(claimed).await {
-                    tracing::warn!(task = %task_id, error = %err, "task execution failed");
-                    let _ = runner.mark_task_failed(&project_id, &task_id, generation, &err.to_string());
-                }
+                let project_id = task.project_id.clone();
+                let task_id = task.id.clone();
+                let completed = runner.run_queued(task).await;
                 lock(&runner.inner.active_tasks).remove(&task_id);
                 lock(&runner.inner.active_children).remove(&task_id);
-                runner.schedule_ready_in_project(&project_id);
+                if completed {
+                    runner.schedule_ready_in_project(&project_id);
+                }
             });
         }
+    }
+
+    async fn run_queued(&self, task: ProjectTask) -> bool {
+        let project = &task.project_id;
+        let id = &task.id;
+        let lease = if let Some(coord) = &self.inner.project_coordination {
+            let provider = match &task.execution {
+                ExecutionPlan::Single { implementer, .. }
+                | ExecutionPlan::SingleWithReviewCouncil { implementer, .. } => Some(implementer),
+                ExecutionPlan::MultiImplementationSharedReviewer { implementers, .. } => implementers.first(),
+                ExecutionPlan::ImplementationReviewPairs { pairs, .. } => pairs.first().map(|p| &p.implementer),
+            }.map(|m| format!("{:?}",m.harness).to_lowercase()).unwrap_or_else(||"unknown".into());
+            match crate::room_runtime::Lease::acquire(coord, project, id, task.version, &provider).await {
+                Ok(lease) => lease,
+                Err(reason) => {
+                    tracing::warn!(%project, %id, %reason, "shared dispatch deferred");
+                    return false;
+                }
+            }
+        } else { None };
+        let Ok(Some(claimed)) = self.claim_version(project,id,Some(task.version)) else {
+            if let Some(lease) = &lease {lease.release().await;}
+            return false;
+        };
+        let generation = claimed.attempt_generation;
+        let result = if let Some(grant) = &lease {
+            tokio::select! {
+                biased;
+                lost = grant.maintain() => {
+                    self.interrupt_task_children(id);
+                    Err(EngineError::Other(lost.err().unwrap_or_else(||"grant lost".into())))
+                }
+                result = self.execute_task(claimed,Some(grant)) => result,
+            }
+        } else {
+            self.execute_task(claimed,None).await
+        };
+        if let Err(err) = result {
+            tracing::warn!(task = %id, error = %err, "task execution failed");
+            let _ = self.mark_task_failed(project,id,generation,&err.to_string());
+            if let Some(lease) = &lease {lease.release().await;}
+        }
+        true
     }
 
     /// Atomically re-verify eligibility and claim a queued task for execution.
@@ -257,6 +379,10 @@ impl TaskRunner {
         project_id: &str,
         task_id: &str,
     ) -> Result<Option<ProjectTask>, EngineError> {
+        self.claim_version(project_id,task_id,None)
+    }
+
+    fn claim_version(&self, project_id: &str, task_id: &str, expected: Option<u64>) -> Result<Option<ProjectTask>,EngineError> {
         let now = now_ms();
         let local_device = self.inner.tasks.device_id().to_owned();
         self.inner.tasks.mutate_doc(project_id, |doc| {
@@ -265,6 +391,7 @@ impl TaskRunner {
                 return Ok(None);
             };
             if task.status != TaskStatus::Queued
+                || expected.is_some_and(|version| version != task.version)
                 || task.removed_from_board_at.is_some()
                 || task.stop_intent.is_some()
             {
@@ -318,7 +445,7 @@ impl TaskRunner {
         }
     }
 
-    async fn execute_task(&self, mut task: ProjectTask) -> Result<(), EngineError> {
+    async fn execute_task(&self, mut task: ProjectTask, lease: Option<&crate::room_runtime::Lease>) -> Result<(), EngineError> {
         let project_id = task.project_id.clone();
         let task_id = task.id.clone();
         let claimed_generation = task.attempt_generation;
@@ -405,7 +532,12 @@ impl TaskRunner {
             .map(String::as_str)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&settings.reviewer.global_instructions);
-        let output_rules = &settings.completion_rule_text(zeron_proto::CompletionRuleTarget::Output);
+        let output_rules_owned = collect_workflow_output_rules(
+            &settings.completion_rule_text(zeron_proto::CompletionRuleTarget::Output),
+            &task,
+            &settings,
+        );
+        let output_rules = output_rules_owned.as_str();
 
         // Check for a resolved multi-stage SDLC pipeline (either snapshotted on the task or live in settings).
         let fallback_slot = match &task.execution {
@@ -439,15 +571,29 @@ impl TaskRunner {
             settings.resolve_pipeline_for(&task.domain, &fallback_slot, &ci_commands)
         };
 
-        let active_tracks = expand_implementation_tracks(&task.sdlc_tracks, &resolved_stages);
+        let mut active_tracks = expand_implementation_tracks(&task.sdlc_tracks, &resolved_stages);
+        let has_git_base = project_space.as_ref().and_then(|s| s.base.as_ref()).is_some();
+        let fallback_notice = fallback_non_git_tracks(&mut active_tracks, has_git_base);
+        if let Some(notice) = fallback_notice {
+            let _ = self.inner.tasks.mutate_doc(&project_id, |doc| {
+                if let Some(mut t) = doc.get_task(&task_id) {
+                    t.manager_note = Some(notice.to_owned());
+                    t.version = t.version.saturating_add(1);
+                    t.updated_at = now_ms();
+                    doc.upsert_task(&t)?;
+                }
+                Ok(())
+            });
+            task.manager_note = Some(notice.to_owned());
+        }
 
-        let parallel = active_tracks.len() > 1 || (active_tracks.is_empty()
+        let parallel = has_git_base && (active_tracks.len() > 1 || (active_tracks.is_empty()
             && !has_approved_pipeline && settings.sdlc_pipeline.is_empty()
             && match &task.execution {
                 ExecutionPlan::MultiImplementationSharedReviewer { implementers, .. } => implementers.len() > 1,
                 ExecutionPlan::ImplementationReviewPairs { pairs, .. } => pairs.len() > 1,
                 _ => false,
-            });
+            }));
         let multiple_work_stages = active_tracks.first().map_or(resolved_stages.as_slice(), |(_, track)| {
             if track.stages.is_empty() { &resolved_stages } else { &track.stages }
         }).iter().filter(|stage| stage.kind == SdlcStageKind::Work).take(2).count() > 1;
@@ -494,7 +640,7 @@ impl TaskRunner {
             outcome.integration_requested = false;
             outcome
         } else if !active_tracks.is_empty() {
-            let require_worktree = active_tracks.len() > 1;
+            let require_worktree = has_git_base && active_tracks.len() > 1;
             let runs = active_tracks.iter().map(|(origin, track)| {
                 let run = self.run_sdlc_pipeline(
                     &task, project_space.as_ref(), &rules, output_rules, &ci_commands,
@@ -648,6 +794,9 @@ impl TaskRunner {
         }
 
         // Guard against late writes from obsolete generations, closures, pauses, or removals.
+        if let Some(grant) = lease {
+            grant.settle().await.map_err(EngineError::Other)?;
+        }
         let wrote = self.apply_task_outcome(&project_id, &task_id, claimed_generation, &outcome)?;
         if !wrote {
             return Ok(());
@@ -2400,6 +2549,250 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shared_board_card_cannot_enter_local_task_execution() {
+        use loro::ToJson;
+        use zeron_sync::ChatDocSink;
+        use zeron_sync::board::{BoardCard, BoardReplica};
+
+        let publisher = tempfile::tempdir().unwrap();
+        let replica =
+            BoardReplica::open(&publisher.path().join("board.sqlite"), "user-a", "proj-1").unwrap();
+        let card = BoardCard {
+            id: "task-a".into(),
+            title: "Update login".into(),
+            status: "queued".into(),
+            version: 1,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let board_path = dir.path().join("board.sqlite");
+        let board = BoardReplica::open(&board_path, "user-b", "proj-1").unwrap();
+        let (_store, docs, tasks, runner) = setup_runner(&dir);
+        let sessions = runner.inner.sessions.clone();
+        sessions.set_doc_host(docs.clone());
+        docs.set_sessions(sessions.clone());
+        docs.set_workspace(runner.inner.workspace.clone());
+        let workspace = runner.inner.workspace.clone();
+        let manager = crate::task_manager::TaskManager::new(
+            tasks.clone(),
+            docs.clone(),
+            workspace,
+            runner.inner.registry.clone(),
+            dir.path().to_owned(),
+            ViewportFocus::default(),
+            zeron_proto::WorkspaceScope::Local,
+        );
+        let manager_loop = manager.clone().spawn();
+        let runner_loop = runner.clone().spawn();
+        let mut events = tasks.subscribe_events();
+        let repository = dir.path().join("checkout-b");
+        std::fs::create_dir(&repository).unwrap();
+        crate::task_git::run(&repository, None, &["init", "-b", "main"])
+            .await
+            .unwrap();
+        let git_before = crate::task_git::run(&repository, None, &["status", "--porcelain"])
+            .await
+            .unwrap();
+
+        let (_, local) = tasks
+            .propose_subtasks(
+                "proj-1",
+                "chat-local",
+                Some("turn-local"),
+                vec![ProposedTaskInput {
+                    title: "PRIVATE_PROMPT_CANARY".into(),
+                    domain: TaskDomain::Backend,
+                    goal: "PRIVATE_TOKEN_CANARY".into(),
+                    acceptance_criteria: Vec::new(),
+                    architectural_assumptions: Vec::new(),
+                    expected_paths: vec![repository.to_string_lossy().into_owned()],
+                    depends_on: Vec::new(),
+                    execution: None,
+                    verification: None,
+                    auto_merge: None,
+                    priority: None,
+                }],
+                None,
+            )
+            .unwrap();
+        let local_id = &local[0].id;
+        tasks
+            .mutate_doc("proj-1", |doc| {
+                let mut dependent = doc.get_task(local_id).unwrap();
+                dependent.declared_deps = vec![card.id.clone()];
+                dependent.status = TaskStatus::Queued;
+                doc.upsert_task(&dependent)?;
+                Ok(())
+            })
+            .unwrap();
+        while events.try_recv().is_ok() {}
+        let before = tasks.snapshot("proj-1").unwrap();
+
+        let (_, payload) = replica.queue_card(card.clone()).unwrap();
+        assert_eq!(
+            board.apply_row(&payload, 1),
+            zeron_sync::chat_client::RowImportOutcome::Applied
+        );
+        let shared = loro::LoroDoc::new();
+        shared.import(&payload).unwrap();
+        assert_eq!(
+            shared.get_deep_value().to_json_value(),
+            serde_json::json!({
+                "board_v1": { "task-a": serde_json::to_string(&card).unwrap() }
+            })
+        );
+        assert!(board.pending().unwrap().is_empty());
+        assert!(matches!(
+            events.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+        drop(board);
+        let board = BoardReplica::open(&board_path, "user-b", "proj-1").unwrap();
+        assert_eq!(board.cards().unwrap(), [card.clone()]);
+        assert_eq!(board.cursor().unwrap(), 1);
+
+        // Exercise the local admission and scheduling entry points used on
+        // recovery, and retry/claim that name the shared row explicitly.
+        manager.triage_project("proj-1").await.unwrap();
+        for project in tasks.list_open_project_ids() {
+            runner.schedule_ready_in_project(&project);
+        }
+        assert!(tasks.retry_task("proj-1", &card.id, None).is_err());
+        assert!(
+            runner
+                .claim_task_for_execution("proj-1", &card.id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            runner
+                .claim_task_for_execution("proj-1", local_id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(lock(&runner.inner.active_tasks).is_empty());
+        assert!(lock(&runner.inner.active_children).is_empty());
+        assert!(sessions.watch_sessions().borrow().is_empty());
+        assert_eq!(
+            serde_json::to_value(tasks.snapshot("proj-1").unwrap()).unwrap(),
+            serde_json::to_value(before).unwrap()
+        );
+        assert_eq!(
+            crate::task_git::run(&repository, None, &["status", "--porcelain"])
+                .await
+                .unwrap(),
+            git_before
+        );
+
+        manager_loop.abort();
+        runner_loop.abort();
+
+        // Exercise a real worker through the local scheduler and command pump.
+        // The mock harness emits a completed turn entirely inside the fixture.
+        let checkout = dir.path().join("checkout-local");
+        std::fs::create_dir(&checkout).unwrap();
+        let cwd = checkout.to_string_lossy().into_owned();
+        runner
+            .inner
+            .workspace
+            .create_space("local-only", tasks.device_id(), &cwd, None, false)
+            .unwrap();
+        runner
+            .inner
+            .registry
+            .register(Arc::new(zeron_harness::mock::MockHarness {
+                script: vec![
+                    zeron_proto::AgentEvent::SessionStarted {
+                        harness: HarnessId::Mock,
+                        model: "mock-1".into(),
+                        tools: vec![],
+                        cwd,
+                        session_id: "local-worker".into(),
+                        assistant_message_id: "local-worker-response".into(),
+                    },
+                    zeron_proto::AgentEvent::TextDelta {
+                        text: "Local worker finished".into(),
+                    },
+                    zeron_proto::AgentEvent::Done {
+                        status: DoneStatus::Completed,
+                        result: None,
+                        error: None,
+                        session_id: Some("local-worker".into()),
+                    },
+                ],
+            }));
+        let (_, local) = tasks
+            .propose_subtasks(
+                "local-only",
+                "standalone",
+                None,
+                vec![ProposedTaskInput {
+                    title: "Local worker control".into(),
+                    domain: TaskDomain::Backend,
+                    goal: String::new(),
+                    acceptance_criteria: Vec::new(),
+                    architectural_assumptions: Vec::new(),
+                    expected_paths: Vec::new(),
+                    depends_on: Vec::new(),
+                    execution: Some(ExecutionPlan::Single {
+                        implementer: ModelSlot {
+                            harness: HarnessId::Mock,
+                            model: "mock-1".into(),
+                            effort: None,
+                            fast: None,
+                            device_target: None,
+                        },
+                        reviewer: None,
+                    }),
+                    verification: None,
+                    auto_merge: Some(false),
+                    priority: None,
+                }],
+                Some(&checkout),
+            )
+            .unwrap();
+        let local_id = &local[0].id;
+        tasks
+            .mutate_doc("local-only", |doc| {
+                let mut task = doc.get_task(local_id).unwrap();
+                task.status = TaskStatus::Queued;
+                doc.upsert_task(&task)?;
+                Ok(())
+            })
+            .unwrap();
+        runner.schedule_ready_in_project("local-only");
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                let snapshot = tasks.snapshot("local-only").unwrap();
+                let task = snapshot
+                    .tasks
+                    .iter()
+                    .find(|task| &task.id == local_id)
+                    .unwrap();
+                if task
+                    .attempts
+                    .iter()
+                    .any(|attempt| attempt.status == AttemptStatus::Passed)
+                {
+                    break;
+                }
+                assert!(
+                    !matches!(task.status, TaskStatus::Failed { .. }),
+                    "{task:?}"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("local mock worker should complete");
+        assert!(sessions.watch_sessions().borrow().iter().any(|session| {
+            session
+                .last_turn_outcome
+                .as_ref()
+                .is_some_and(|outcome| outcome.status == DoneStatus::Completed)
+        }));
+    }
+
+    #[tokio::test]
     async fn claim_race_allows_only_one_and_late_write_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let (store, docs, tasks, runner) = setup_runner(&dir);
@@ -2407,8 +2800,8 @@ mod tests {
         let (_, created) = tasks
             .propose_subtasks(
                 "proj-1",
-                "standalone",
-                None,
+                "chat-engine",
+                Some("turn-engine"),
                 vec![
                     ProposedTaskInput {
                         title: "A".into(),
@@ -2423,6 +2816,17 @@ mod tests {
                         auto_merge: Some(true),
                         priority: None,
                     },
+                ],
+                None,
+            )
+            .unwrap();
+        let a_id = created[0].id.clone();
+        let (_, dependent) = tasks
+            .propose_subtasks(
+                "proj-1",
+                "chat-board",
+                Some("turn-board"),
+                vec![
                     ProposedTaskInput {
                         title: "B".into(),
                         domain: TaskDomain::Frontend,
@@ -2430,7 +2834,7 @@ mod tests {
                         acceptance_criteria: Vec::new(),
                         architectural_assumptions: Vec::new(),
                         expected_paths: Vec::new(),
-                        depends_on: vec![serde_json::json!(0)],
+                        depends_on: vec![serde_json::json!(a_id)],
                         execution: None,
                         verification: None,
                         auto_merge: None,
@@ -2440,8 +2844,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        let a_id = created[0].id.clone();
-        let b_id = created[1].id.clone();
+        let b_id = dependent[0].id.clone();
 
         tasks
             .mutate_doc("proj-1", |doc| {
@@ -2530,6 +2933,19 @@ mod tests {
         // Late write from obsolete generation is rejected.
         assert!(!runner.apply_task_outcome("proj-1", &a_id, generation - 1, &auto_outcome).unwrap());
 
+        // Reopen from disk with no live runner state. The board must receive the
+        // full selected revision, but selection alone must not unblock chat B.
+        drop((runner, tasks, docs, store));
+        let (store, docs, tasks, runner) = setup_runner(&dir);
+        let reopened = tasks.snapshot("proj-1").unwrap();
+        let restored = reopened.tasks.iter().find(|t| t.id == a_id).unwrap();
+        assert_eq!(restored.origin_chat_id, "chat-engine");
+        assert_eq!(restored.version, a.version);
+        let wire = serde_json::to_value(restored).unwrap();
+        assert_eq!(wire["selectedCandidateRevision"], revision);
+        assert_eq!(reopened.tasks.iter().find(|t| t.id == b_id).unwrap().origin_chat_id, "chat-board");
+        assert!(runner.claim_task_for_execution("proj-1", &b_id).unwrap().is_none());
+
         let request = |version, integrate| serde_json::from_value(serde_json::json!({
             "projectId": "proj-1", "taskId": a_id, "revision": revision, "target": "main",
             "commands": [], "expectedVersion": version, "integrate": integrate
@@ -2606,5 +3022,22 @@ mod tests {
             assert!(interrupted.stop_intent.is_some());
             assert_eq!(snap.tasks.iter().find(|t| t.id==a_id).unwrap().integration_receipts.len(),1);
         }
+    }
+
+    #[test]
+    fn non_git_workspace_falls_back_to_primary_candidate() {
+        let mut tracks = vec![
+            (1, ProposalTrack { id: 1, name: "Track 1".into(), workflow_id: Some("wf-ui".into()), candidate_label: Some("Primary".into()), ..Default::default() }),
+            (2, ProposalTrack { id: 2, name: "Track 1".into(), workflow_id: Some("wf-ui".into()), candidate_label: Some("Alt".into()), ..Default::default() }),
+        ];
+        // With git base, keeps both tracks
+        assert_eq!(fallback_non_git_tracks(&mut tracks, true), None);
+        assert_eq!(tracks.len(), 2);
+
+        // Without git base, truncates to primary candidate with non-fatal notice
+        let notice = fallback_non_git_tracks(&mut tracks, false);
+        assert_eq!(notice, Some(NON_GIT_FALLBACK_NOTICE));
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].0, 1);
     }
 }

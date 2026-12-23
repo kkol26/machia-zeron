@@ -2,7 +2,7 @@
 
 [Delivery plan](machia-coordinated-development.md) · [Architecture](architecture.md) · [Decision register](decisions.md)
 
-Build on 1.5 and 2.2. Extend crates/engine/src/task_manager.rs (triage_pending_batch, handle_scope_expansion, tasks_overlap, find_cycle_task_ids), project_tasks.rs and apps/zgx/ui/screens/shell/tasks.luau. Start local, then exercise concurrency in 4.2.
+Use [native coordination](coordination.md) for passive activity at M2.5, decision records at M3, context and MCP at M4 and symbol checks at M7. Start observation independently of execution grants. Build governed planning on 1.5 and 2.2. Extend crates/engine/src/task_manager.rs (triage_pending_batch, handle_scope_expansion, tasks_overlap, find_cycle_task_ids), project_tasks.rs and apps/zgx/ui/screens/shell/tasks.luau. Start local, then exercise concurrency in 4.2.
 
 ## 3.1 Plan across conversations without prematurely dispatching
 

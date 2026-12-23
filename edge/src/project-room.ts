@@ -1,13 +1,11 @@
 /**
  * ProjectRoom — org-scoped Durable Object per multiplayer project (`proj1/{orgId}/{projectId}`).
  *
- * Modeled on ChatRoom (`edge/src/chat-room.ts`): a dumb authenticated log relay
- * with zero `loro-wasm` imports. Any member authenticated to `orgId` can join
- * `/project-tasks/:orgId/:projectId/{ws,checkpoint,rows,stats}` to sync the
- * shared `project-tasks1` Loro CRDT document across teammates and devices.
+ * The URL identifies the room. Project membership controls room access.
+ * Opaque board publications are enabled only in the disposable fixtures.
  */
 import { createBlobStore, type BlobStore } from "./blobs";
-import { decodeFrame, encodeFrame, FRAME } from "./chat-frames";
+import { decodeFrame, encodeFrame, FRAME, type FrameType } from "./chat-frames";
 import {
   appendRow,
   CHECKPOINT_BLOB,
@@ -20,8 +18,18 @@ import {
   MAX_ROW_BYTES,
   rowsAfter,
   setMeta,
+  type AppendOutcome,
 } from "./chat-log";
 import { AUTH_ORG_HEADER, AUTH_USER_HEADER, type Env } from "./env";
+import { ProjectActivity } from "./project-activity";
+import { ProjectCheckpoints } from "./project-checkpoints";
+import { ProjectDecisions } from "./project-decisions";
+import { ProjectGrants } from "./project-grants";
+import { ProjectMembership, type ProjectPermission } from "./project-membership";
+import { ProjectReceipts } from "./project-receipts";
+import { ProjectRollout } from "./project-rollout";
+import { PROJECT_ID_HEADER, PROJECT_ORG_HEADER } from "./project-route";
+import { ProjectSymbols } from "./project-symbols";
 import { readCapped } from "./read-capped";
 
 const MAX_FRAME_BYTES = MAX_ROW_BYTES + 8192;
@@ -33,9 +41,9 @@ const QUOTA_MAX_BYTES = 8 * 1024 * 1024;
 
 interface SocketState {
   userId: string;
-  orgId: string;
   device: string;
   ready?: boolean;
+  revoked?: boolean;
 }
 
 interface QuotaWindow {
@@ -47,26 +55,116 @@ interface QuotaWindow {
 export class ProjectRoom implements DurableObject {
   private readonly ctx: DurableObjectState;
   private readonly blobs: BlobStore;
+  private readonly membership: ProjectMembership;
+  private readonly activity: ProjectActivity;
+  private readonly decisions: ProjectDecisions;
+  private readonly grants: ProjectGrants;
+  private readonly checkpoints: ProjectCheckpoints;
+  private readonly symbols: ProjectSymbols;
+  private readonly receipts: ProjectReceipts;
+  private readonly rollout: ProjectRollout;
   private readonly presence = new Map<string, number>();
   private readonly quotas = new Map<string, QuotaWindow>();
 
-  constructor(ctx: DurableObjectState, _env: Env) {
+  constructor(ctx: DurableObjectState, _env: Env, private readonly fixture?: "legacy" | "membership") {
     this.ctx = ctx;
-    ensureChatLog(ctx.storage.sql);
-    this.blobs = createBlobStore(ctx.storage.sql);
-    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    const sql = ctx.storage.sql;
+    ensureChatLog(sql);
+    ctx.storage.transactionSync(() => {
+      if (getMeta(sql, "projectBatchReceipts") === "1") return;
+      sql.exec("CREATE TABLE IF NOT EXISTS project_batch_receipts (batch_id TEXT PRIMARY KEY, seq INTEGER NOT NULL)");
+      // Existing rooms can still recover receipts for rows they have retained.
+      sql.exec("INSERT OR IGNORE INTO project_batch_receipts SELECT batch_id, MIN(seq) FROM rows GROUP BY batch_id");
+      setMeta(sql, "projectBatchReceipts", "1");
+    });
+    const enabled = fixture !== "legacy";
+    this.membership = new ProjectMembership(ctx.storage, enabled);
+    this.activity = new ProjectActivity(ctx.storage, enabled);
+    this.decisions = new ProjectDecisions(ctx.storage, enabled);
+    this.grants = new ProjectGrants(ctx.storage, enabled);
+    this.checkpoints = new ProjectCheckpoints(ctx.storage, enabled);
+    this.symbols = new ProjectSymbols(ctx.storage, enabled);
+    this.receipts = new ProjectReceipts(ctx.storage, enabled);
+    this.rollout = new ProjectRollout(ctx.storage, enabled);
+    this.blobs = createBlobStore(sql);
+    if (fixture === "legacy") ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const userId = request.headers.get(AUTH_USER_HEADER);
-    const orgId = request.headers.get(AUTH_ORG_HEADER);
-    if (!userId || !orgId) return json({ error: "unauthenticated" }, 401);
+    const callerOrg = request.headers.get(AUTH_ORG_HEADER) || null;
+    const orgId = request.headers.get(PROJECT_ORG_HEADER);
+    const projectId = request.headers.get(PROJECT_ID_HEADER);
+    if (!userId || !orgId || !projectId) return json({ error: "unauthenticated" }, 401);
 
     const sql = this.ctx.storage.sql;
-    const boundOrg = getMeta(sql, "orgOwner");
-    if (!boundOrg) setMeta(sql, "orgOwner", orgId);
-    else if (boundOrg !== orgId) return json({ error: "forbidden" }, 403);
+    if (this.fixture === "legacy") {
+      const boundOrg = getMeta(sql, "orgOwner");
+      if (callerOrg !== orgId || (boundOrg && boundOrg !== orgId)) return json({ error: "forbidden" }, 403);
+      if (!boundOrg) setMeta(sql, "orgOwner", orgId);
+    } else {
+      const response = await this.membership.route(url.pathname, request, { orgId, projectId },
+        { userId, orgId: callerOrg },
+        this.fixture === "membership" && orgId === "org-1" && callerOrg === orgId && userId === "user-a",
+        () => {
+          this.closeUnauthorizedSockets();
+          this.revokeUnauthorizedState();
+        },
+      );
+      if (response) return response;
+    }
+
+    // M2.5–M8 typed project coordination endpoints (membership-checked before dispatch).
+    if (this.fixture !== "legacy") {
+      const isOwner = this.membership.member(userId)?.role === "owner";
+      const canBoardRead = this.allows(userId, "boardRead");
+      const canBoardWrite = this.allows(userId, "boardWrite");
+      const canPathsRead = this.allows(userId, "pathsRead");
+      const canDecisionWrite = this.allows(userId, "decisionWrite");
+      const canExecute = this.allows(userId, "executionRequest");
+      const canSpend = this.allows(userId, "spend");
+      const canIntegrate = this.allows(userId, "integrationRequest");
+      const flags = this.rollout.flags();
+      const rolloutResp = await this.rollout.route(
+        url.pathname,
+        request,
+        userId,
+        isOwner,
+        canBoardRead,
+        canBoardWrite,
+        this.fixture === "membership",
+      );
+      if (rolloutResp) return rolloutResp;
+      if (url.pathname === "/activity/publish" && request.method === "POST" && !flags.liveAwareness) {
+        return json({ error: "live_awareness_disabled" }, 403);
+      }
+      if (url.pathname === "/symbols" && request.method === "POST" && !flags.symbolChecks) {
+        return json({ error: "symbol_checks_disabled" }, 403);
+      }
+      if (
+        url.pathname === "/grants/claim" &&
+        request.method === "POST" &&
+        !flags.sharedDispatch &&
+        this.fixture !== "membership"
+      ) {
+        return json({ error: "shared_dispatch_disabled" }, 403);
+      }
+      const waveResponse =
+        (await this.activity.route(url.pathname, request, projectId, userId, canPathsRead, canBoardWrite)) ??
+        (await this.decisions.route(url.pathname, request, projectId, userId, isOwner, canBoardRead, canDecisionWrite)) ??
+        (await this.grants.route(url.pathname, request, projectId, userId, this.membership.revision(), canBoardRead, canExecute, canSpend)) ??
+        (await this.checkpoints.route(url.pathname, request, projectId, userId, isOwner, canBoardRead, canExecute || canBoardWrite)) ??
+        (await this.symbols.route(url.pathname, request, projectId, userId, isOwner, canPathsRead, canBoardWrite)) ??
+        (await this.receipts.route(url.pathname, request, projectId, userId, canBoardRead, canIntegrate, this.grants, this.activity, this.symbols));
+      if (waveResponse) return waveResponse;
+    }
+
+    const permission = request.method === "POST" ? "boardWrite" : "boardRead";
+    if (!this.allows(userId, permission)) return json({ error: "forbidden" }, 403);
+    if (permission === "boardWrite" && !this.fixture) return json({ error: "publication_disabled" }, 403);
+    const membershipRevision = this.membership.revision();
+    const accessUnchanged = () => this.membership.revision() === membershipRevision && this.allows(userId, permission);
 
     if (url.pathname === "/ws") {
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
@@ -75,7 +173,7 @@ export class ProjectRoom implements DurableObject {
       const device = url.searchParams.get("device") ?? "";
       const pair = new WebSocketPair();
       this.ctx.acceptWebSocket(pair[1]);
-      const state: SocketState = { userId, orgId, device };
+      const state: SocketState = { userId, device };
       pair[1].serializeAttachment(state);
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
@@ -92,6 +190,7 @@ export class ProjectRoom implements DurableObject {
       }
       const body = await readCapped(request, MAX_CHECKPOINT_BYTES);
       if (!body) return json({ error: "too_large" }, 413);
+      if (!accessUnchanged()) return json({ error: "forbidden" }, 403);
       const outcome = commitCheckpoint(sql, this.blobs, seqCovered, frontier, body, Date.now());
       if (!outcome.ok) return json({ error: outcome.error }, 409);
       return json({ ok: true, seqFloor: outcome.seqFloor, pruned: outcome.pruned });
@@ -109,12 +208,12 @@ export class ProjectRoom implements DurableObject {
         "content-length": String(size - (range ?? 0)),
         "accept-ranges": "bytes",
         "x-chat2-checkpoint-seq": getMeta(sql, "checkpointSeq") ?? "0",
+        "cache-control": "no-store",
       });
       if (range !== null) {
         headers.set("content-range", `bytes ${range}-${size - 1}/${size}`);
       }
-      const body = this.blobs
-        .stream(CHECKPOINT_BLOB, range ?? 0)
+      const body = this.checkpointStream(range ?? 0, accessUnchanged)
         .pipeThrough(new FixedLengthStream(size - (range ?? 0)));
       return new Response(body, { status: range !== null ? 206 : 200, headers });
     }
@@ -156,7 +255,7 @@ export class ProjectRoom implements DurableObject {
         body.set(f, off + 4);
         off += 4 + f.length;
       }
-      return new Response(body, { headers: { "content-type": "application/octet-stream" } });
+      return new Response(body, { headers: { "content-type": "application/octet-stream", "cache-control": "no-store" } });
     }
 
     if (url.pathname === "/rows" && request.method === "POST") {
@@ -165,18 +264,20 @@ export class ProjectRoom implements DurableObject {
       if (batchId === "" || batchId.length > 128) {
         return json({ error: "bad_push" }, 400);
       }
-      const payload = new Uint8Array(await request.arrayBuffer());
+      const payload = await readCapped(request, MAX_ROW_BYTES);
+      if (!payload) return json({ error: "too_large" }, 413);
+      if (!accessUnchanged()) return json({ error: "forbidden" }, 403);
       if (!this.admitQuota(device, payload.byteLength)) {
         return json({ error: "quota" }, 429);
       }
-      const outcome = appendRow(sql, device, batchId, payload, Date.now());
+      const outcome = this.appendBatch(device, batchId, payload);
       if (!outcome.ok) {
         return json({ error: outcome.error }, outcome.error === "too_large" ? 413 : 400);
       }
       if (!outcome.dup) {
         for (const socket of this.ctx.getWebSockets()) {
           const s = socket.deserializeAttachment() as SocketState | null;
-          if (!s?.ready) continue;
+          if (!s?.ready || !this.socketAllowed(s)) continue;
           send(socket, FRAME.row, { seq: outcome.seq, device, batchId }, payload);
         }
       }
@@ -187,8 +288,8 @@ export class ProjectRoom implements DurableObject {
       this.sweepPresence();
       return json({
         ...logStats(sql),
-        orgOwner: boundOrg,
-        connectedSockets: this.ctx.getWebSockets().length,
+        orgOwner: orgId,
+        connectedSockets: this.ctx.getWebSockets().filter(socket => this.socketAllowed(socket.deserializeAttachment())).length,
         presence: Object.fromEntries(this.presence),
       });
     }
@@ -197,6 +298,11 @@ export class ProjectRoom implements DurableObject {
   }
 
   async webSocketMessage(ws: WebSocket, message: ArrayBuffer | string): Promise<void> {
+    const state = ws.deserializeAttachment() as SocketState | null;
+    if (!this.socketAllowed(state)) {
+      this.revokeSocket(ws, state);
+      return;
+    }
     if (typeof message === "string") {
       ws.close(1003, "binary frames only");
       return;
@@ -210,7 +316,6 @@ export class ProjectRoom implements DurableObject {
       send(ws, FRAME.error, { code: "bad_frame", message: "malformed frame" });
       return;
     }
-    const state = ws.deserializeAttachment() as SocketState;
     switch (frame.type) {
       case FRAME.hello:
         this.handleHello(ws, state, frame.header);
@@ -219,10 +324,14 @@ export class ProjectRoom implements DurableObject {
         this.handleRowsReq(ws, state, frame.header);
         return;
       case FRAME.push:
+        if (!this.fixture || !this.allows(state.userId, "boardWrite")) {
+          send(ws, FRAME.error, { code: "permission_denied", message: "board publication forbidden", batchId: frame.header.batchId });
+          return;
+        }
         this.handlePush(ws, state, frame.header, frame.payload);
         return;
       case FRAME.presence:
-        this.handlePresence(ws, state, frame.header, frame.payload);
+        if (this.fixture === "legacy") this.handlePresence(ws, state, frame.header, frame.payload);
         return;
       case FRAME.probe:
         send(ws, FRAME.probeOk, { headSeq: headSeq(this.ctx.storage.sql) });
@@ -234,6 +343,66 @@ export class ProjectRoom implements DurableObject {
 
   async webSocketClose(): Promise<void> {}
   async webSocketError(): Promise<void> {}
+
+  private allows(userId: string, permission: ProjectPermission): boolean {
+    return this.fixture === "legacy" || this.membership.allows(userId, permission);
+  }
+
+  private socketAllowed(state: SocketState | null): state is SocketState {
+    return !!state && !state.revoked && this.allows(state.userId, "boardRead");
+  }
+
+  private revokeSocket(ws: WebSocket, state: SocketState | null): void {
+    if (state && !state.revoked) {
+      ws.serializeAttachment({ ...state, revoked: true });
+      this.presence.delete(state.device);
+    }
+    try {
+      ws.close(1008, "project access revoked");
+    } catch {
+      // May already be closing.
+    }
+  }
+
+  private closeUnauthorizedSockets(): void {
+    for (const ws of this.ctx.getWebSockets()) {
+      const state = ws.deserializeAttachment() as SocketState | null;
+      if (!this.socketAllowed(state)) this.revokeSocket(ws, state);
+    }
+  }
+
+  private revokeUnauthorizedState(): void {
+    if (this.fixture === "legacy") return;
+    const revoked = this.ctx.storage.sql
+      .exec<{ user_id: string }>("SELECT user_id FROM project_member_revocations")
+      .toArray();
+    for (const row of revoked) {
+      if (!this.membership.member(row.user_id)) {
+        this.activity.revokeActor(row.user_id);
+        this.grants.revokeActor(row.user_id);
+      }
+    }
+  }
+
+  private checkpointStream(start: number, mayRead: () => boolean): ReadableStream<Uint8Array> {
+    const reader = this.blobs.stream(CHECKPOINT_BLOB, start).getReader();
+    return new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (!mayRead()) {
+          controller.error(new Error("project access revoked"));
+          await reader.cancel();
+          return;
+        }
+        const next = await reader.read();
+        if (!mayRead()) {
+          controller.error(new Error("project access revoked"));
+          await reader.cancel();
+        } else if (next.done) controller.close();
+        else controller.enqueue(next.value);
+      },
+      cancel: reason => reader.cancel(reason),
+    }, { highWaterMark: 0 });
+  }
 
   private handleHello(ws: WebSocket, state: SocketState, header: Record<string, unknown>): void {
     if (typeof header.device === "string" && header.device.length > 0) {
@@ -288,7 +457,7 @@ export class ProjectRoom implements DurableObject {
       send(ws, FRAME.error, { code: "quota", message: "per-device push quota exceeded", batchId });
       return;
     }
-    const outcome = appendRow(this.ctx.storage.sql, state.device, batchId, payload, Date.now());
+    const outcome = this.appendBatch(state.device, batchId, payload);
     if (!outcome.ok) {
       send(ws, FRAME.error, { code: outcome.error, message: `push rejected: ${outcome.error}`, batchId });
       return;
@@ -297,11 +466,32 @@ export class ProjectRoom implements DurableObject {
       for (const socket of this.ctx.getWebSockets()) {
         if (socket === ws) continue;
         const peer = socket.deserializeAttachment() as SocketState | null;
-        if (!peer?.ready) continue;
+        if (!peer?.ready || !this.socketAllowed(peer)) continue;
         send(socket, FRAME.row, { seq: outcome.seq, device: state.device, batchId }, payload);
       }
     }
     send(ws, FRAME.ack, { batchId, seq: outcome.seq, dup: outcome.dup });
+  }
+
+  private appendBatch(device: string, batchId: string, payload: Uint8Array): AppendOutcome {
+    if (payload.byteLength === 0) return { ok: false, error: "empty" };
+    if (payload.byteLength > MAX_ROW_BYTES) return { ok: false, error: "too_large" };
+    const { storage } = this.ctx;
+    return storage.transactionSync(() => {
+      // Applied to both push transports. Receipts retain the original sequence
+      // across checkpoint compaction, including when a device lost its ACK.
+      const receipt = storage.sql.exec<{ seq: number }>(
+        "SELECT seq FROM project_batch_receipts WHERE batch_id = ?", batchId
+      ).toArray()[0];
+      if (receipt) return { ok: true, seq: receipt.seq, dup: true };
+      const outcome = appendRow(storage.sql, device, batchId, payload, Date.now());
+      if (outcome.ok) {
+        storage.sql.exec(
+          "INSERT INTO project_batch_receipts (batch_id, seq) VALUES (?, ?)", batchId, outcome.seq
+        );
+      }
+      return outcome;
+    });
   }
 
   private handlePresence(
@@ -317,7 +507,7 @@ export class ProjectRoom implements DurableObject {
     for (const socket of this.ctx.getWebSockets()) {
       if (socket === ws) continue;
       const peer = socket.deserializeAttachment() as SocketState | null;
-      if (!peer?.ready) continue;
+      if (!peer?.ready || !this.socketAllowed(peer)) continue;
       send(socket, FRAME.presence, { device: state.device, userId: state.userId, at }, payload);
     }
   }
@@ -345,7 +535,7 @@ export class ProjectRoom implements DurableObject {
 
 function send(
   ws: WebSocket,
-  type: number,
+  type: FrameType,
   header: Record<string, unknown>,
   payload?: Uint8Array
 ): void {
@@ -359,7 +549,7 @@ function send(
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "cache-control": "no-store" },
   });
 }
 

@@ -23,6 +23,7 @@ use crate::transcript::{RenderOptions, RenderedMessage, render_entries};
 use crate::zeron::{Delegation, HarnessInfo, TranscriptFollow, TurnOutcome, Zeron, session_for, short};
 
 mod commands;
+mod coordination;
 mod delegation;
 mod mcp_servers;
 mod plugins;
@@ -323,6 +324,7 @@ fn catalog() -> Vec<ToolDef> {
     tools.extend(commands::catalog());
     tools.extend(mcp_servers::catalog());
     tools.extend(tasks::catalog());
+    tools.extend(coordination::catalog());
     tools
 }
 
@@ -966,6 +968,9 @@ impl Tools {
             }
             tool if tasks::NAMES.contains(&tool) => {
                 return self.tasks(tool, args).await;
+            }
+            tool if coordination::NAMES.contains(&tool) => {
+                return self.coordination(tool, args).await;
             }
             plugin if is_plugin_tool_name(plugin) => {
                 return self.call_plugin_tool(plugin, args).await;

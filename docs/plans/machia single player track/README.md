@@ -23,7 +23,7 @@ Eight proposed initiatives, each split into three independently testable behavio
 
 1. **Trust the queue** — 1.1 → 1.2 → 1.3. Land the selection and scheduler guards together. Use synthetic evidence for the positive case until Git delivery exists.
 2. **Build a change from chat** — 2.1 and 3.1 can start together. Then 2.2 → 2.3 and 3.2 → 4.1 → 4.2 → 4.3. Add 7.1 alongside integration. Run A → B in a fixture repository before using Machia’s own checkout.
-3. **Review Machia inside Machia** — 5.1 → 5.2 → 5.3. Start 6.1 → 6.2 alongside this work. Run the graduation test below. This is the earliest point to begin the multiplayer assignment.
+3. **Review Machia inside Machia** — 5.1 → 5.2 → 5.3. Start 6.1 → 6.2 alongside this work.
 4. **Repeat and recover** — 3.3 → 7.2 → 7.3 for experiments, 6.3 for project status and 8.1 → 8.2 → 8.3 for repeated builds. Exercise all three paths on the next multiplayer change.
 
 ### Shared test setup
@@ -49,11 +49,13 @@ This PR prevents a wrong start. The first useful milestone needs the positive pa
 3. **Check and integrate** (1.3–1.4). Show the diff and check results against the proposed target result. If the target moves, recompute and recheck. Record the actual target update before releasing B. Recover a crash between Git success and recording success without applying twice.
 4. **Review Machia from Machia** (1.6–1.7, narrow parts of 2.1 and 3.2). Run a separate development build of the candidate while the controlling app stays usable. Attach feedback to that revision. Save the repeatable build and check commands. Reopen the decision, diff, checks and next action after restart. Branch from an earlier turn without overwriting the original.
 
-## Graduation test
+## Optional manual check
+
+See the [local test notes](manual-checks.md) for previous results and steps.
 
 Use the local portion of [4.1](../machia%20multiplayer%20track/slice-04.md) as the first real assignment. In one chat, ask A to expose task revision information through the engine. In another, queue B to display it in the task view. Keep an unrelated edit open. Select A, restart, verify B is waiting, then integrate A. B must start once against the updated target. Launch B’s build, request a correction and verify the corrected revision. Return to the original turn and confirm its history and the unrelated edit survived.
 
-Move into actual reconnect work when this succeeds without copying context between chats, manually repairing task state or switching the controlling app to an unverified build.
+Watch for copied context, manual state repairs or a switch to an unverified build.
 
 ## What crosses the boundary
 

@@ -2,11 +2,11 @@
 
 [Delivery plan](machia-coordinated-development.md) · [Architecture](architecture.md) · [Decision register](decisions.md)
 
-Develop the transport read path after 1.1. Hold shared execution until 1.4, 2.2 and 4.2 pass. Use crates/sync/src/project_tasks.rs, crates/engine/src/lib.rs, crates/doc/src/project_tasks.rs, edge/src/project-route.ts, project-room.ts and project-room.test.ts.
+Start [parallel M1 fixtures](prompts.md). Require M5 authority before shared execution, including 1.4, 2.2 and 4.2. Apply the [initiative and handover contract](initiatives.md). Use crates/sync/src/project_tasks.rs, crates/engine/src/lib.rs, crates/doc/src/project_tasks.rs, edge/src/project-route.ts, project-room.ts and project-room.test.ts.
 
 ## 4.1 See the same task after reconnect
 
-Attach one ProjectTasksClient per active synced project, route set_sync_hook by project and import inbound checkpoints and deltas through import_remote_bytes. Persist cursors and unsent updates, suppress echoes and detach on sign-out. Resolve shared identity separately from local checkout paths. Authorise every route including checkpoints by current project membership. Share redacted summaries, observable tool activity, outputs and rules. Limit source visibility independently. Display stale and offline states.
+Follow [native coordination](coordination.md) for M1, M2 and M2.5. Attach one ProjectTasksClient per active synced project to a separate approved board replica. Keep raw local set_sync_hook deltas and import_remote_bytes outside this path. Test idle expiry, ambiguity and intentional overlap in ordinary chats after membership enforcement. Persist cursors and unsent updates, suppress echoes and detach on sign-out. Resolve shared identity separately from local checkout paths. Authorise every route including checkpoints by current project membership. Share redacted summaries, observable tool activity, outputs and rules. Limit source visibility independently. Display stale and offline states.
 
 **Prove** two accounts on different clients see one task after duplicate delivery, restart and rejoin. A third account cannot read or write it. Inspect exported bytes for private prompts, device paths and secrets. Leave local projects independent.
 
@@ -36,6 +36,6 @@ Extend crates/engine/src/workspace_files.rs, repos.rs and apps/zgx/ui/ds/file_tr
 
 ## 4.5 Invite, govern and leave
 
-Model optional organisations, workspaces, standalone membership, zero-to-many repositories and shared project resources. Owner is the only predefined role. Support multiple owners, user-defined roles, project transfers and forks. Enforce configurable extra approvals for removing owners, transfers and deletion. Track dependencies on personal infrastructure and let organisations require shared ownership.
+Model optional organisations, workspaces, standalone membership, zero-to-many repositories and shared project resources. Owner is the only fixed role. Offer editable Member and Community Contributor permission presets. Support multiple owners, user-defined roles, project transfers and forks. Enforce configurable extra approvals for removing owners, transfers and deletion. Track dependencies on personal infrastructure and let organisations require shared ownership.
 
 **Prove** remove a member, revoke access, providers and devices, preserve attribution, decisions, tools and project work, leave assignments unassigned and flag inaccessible external resources. No automatic private-data transfer or mandatory handover.

@@ -84,14 +84,33 @@ test("chat summary opens in the tools pane with context, tasks and produced arti
 		},
 		context_report = {
 			totalTokens = 52000, maxTokens = 200000, isAutoCompactEnabled = true, autoCompactThreshold = 180000,
-			saved = true,
+			saved = true, detail = "full",
 			categories = {
-				{ id = "messages", name = "Messages", tokens = 46000, kind = "used" },
+				{ name = "System tools (deferred)", tokens = 3600 },
+				{ id = "messages", name = "Messages", tokens = 37000, kind = "used" },
 				{ id = "mcp_tools", name = "MCP tools", tokens = 6000, kind = "used" },
+				{ id = "system_tools", name = "System tools", tokens = 4000, kind = "used" },
+				{ id = "system_prompt", name = "System prompt", tokens = 2500, kind = "used" },
+				{ id = "skills", name = "Skills", tokens = 2000, kind = "used" },
+				{ id = "mcp_instructions", name = "MCP server instructions", tokens = 500, kind = "used" },
 				{ id = "autocompact_buffer", name = "Auto-compaction buffer", tokens = 20000, kind = "buffer" },
 				{ id = "free_space", name = "Free space", tokens = 128000, kind = "free" },
+				{ id = "mcp_tools_deferred", name = "MCP tools (deferred)", tokens = 12100, kind = "deferred" },
 			},
-			mcpTools = { { name = "check_release", serverName = "Build", tokens = 6000, isLoaded = true } },
+			mcpTools = {
+				{ name = "check_release", serverName = "Build", tokens = 6000, isLoaded = true },
+				{ name = "create_release", serverName = "Build", tokens = 12100, isLoaded = false },
+				{ name = "older_tool", serverName = "Build", tokens = 120 },
+			},
+			systemTools = { { name = "Read workspace file", tokens = 4000 } },
+			deferredBuiltinTools = { { name = "Spawn worker", tokens = 3600 } },
+			skills = { skillFrontmatter = { { name = "Release checklist skill", tokens = 2000 } } },
+			messageBreakdown = { toolCallTokens = 700, toolResultTokens = 1200, attachmentTokens = 300,
+				toolCallsByType = { { name = "check_release", callTokens = 700, resultTokens = 1200 } } },
+		},
+		context_tools = {
+			{ kind = "exec", count = 2, estimated_tokens = 190 },
+			{ kind = "mcp", server = "Build", name = "check_release", count = 1, estimated_tokens = 85 },
 		},
 	} })
 	app:set_state("tasks.project_pools", { borealis = { tasks = {
@@ -117,12 +136,45 @@ test("chat summary opens in the tools pane with context, tasks and produced arti
 	app:click('role:button "Context"')
 	expect(app:wait('#workspace-summary-context-usage >> "52,000 / 200,000 tokens"', { timeout_ms = 3000 })).to_be(true)
 	expect(app:wait('#workspace-summary-context-usage >> "Auto-compact at 180,000 tokens"', { timeout_ms = 3000 })).to_be(true)
-	expect(app:has('#workspace-summary-context-usage >> "Last saved context breakdown. Category counts are estimated."')).to_be(true)
-	expect(app:has('#workspace-summary-context-usage >> "23.0%"')).to_be(true)
-	expect(app:has('#workspace-summary-context-usage >> "128,000"')).to_be(true)
+	expect(app:has('#workspace-summary-context-usage >> "Last saved context breakdown."')).to_be(true)
+	for _, row in {
+		{ "messages", "37,000", "18.5%" }, { "mcp_tools", "6,000", "3.0%" }, { "system_tools", "4,000", "2.0%" },
+		{ "system_prompt", "2,500", "1.2%" }, { "skills", "2,000", "1.0%" }, { "mcp_instructions", "500", "0.2%" },
+		{ "autocompact_buffer", "20,000", "10.0%" }, { "free_space", "128,000", "64.0%" },
+		{ "mcp_tools_deferred", "12,100", "—" }, { "system_tools_deferred", "3,600", "—" },
+	} do
+		local selector = `#workspace-summary-context-usage >> #context-category-{row[1]}`
+		expect(app:has(`{selector} >> "{row[2]}"`)).to_be(true)
+		expect(app:has(`{selector} >> "{row[3]}"`)).to_be(true)
+	end
 	expect(app:has('#workspace-summary-details >> "release-checklist.md"')).to_be(true)
-	app:click('#workspace-summary-details >> role:button "Loaded MCP tools"')
-	expect(app:wait('#workspace-summary-details >> "Build · check_release"', { timeout_ms = 3000 })).to_be(true)
+	for _, group in {
+		{ "mcp_loaded", "Loaded MCP tools", "Build · check_release", "6,000" },
+		{ "system_tools", "System tools", "Read workspace file", "4,000" },
+		{ "mcp_deferred", "Deferred MCP tools", "Build · create_release", "12,100" },
+		{ "system_tools_deferred", "Deferred system tools", "Spawn worker", "3,600" },
+		{ "mcp_unclassified", "MCP tools with unknown load status", "Build · older_tool", "120" },
+		{ "skills", "Skills by name", "Release checklist skill", "2,000" },
+		{ "message_tokens", "Message token breakdown", "Tool call tokens", "700", "Tool result tokens", "1,200" },
+		{ "tool_tokens_by_name", "Tool tokens by name", "700 call · 1,200 result" },
+	} do
+		local detail = `#workspace-summary-details >> #context-detail-{group[1]}`
+		local selector = `{detail} >> role:button "{group[2]}"`
+		local viewport = box(app, "workspace-summary-details") :: { y: number, h: number }
+		local _, y = app:tree(selector):match(" (%-?%d+),(%-?%d+) %d+x%d+")
+		if y then
+			local delta = tonumber(y) - viewport.y
+			if delta < 0 or delta > viewport.h - 50 then
+				app:scroll("#workspace-summary-details", delta - 100)
+				app:frames(20)
+			end
+		end
+		app:click(selector)
+		for i = 3, #group do expect(app:has(`{detail} >> "{group[i]}"`)).to_be(true) end
+		app:click(selector)
+	end
+	app:scroll("#workspace-summary-details", -2000)
+	app:frames(20)
 	app:click('role:button "Context"')
 	expect(app:has("#workspace-summary-context-usage")).to_be(false)
 	for _, pair in {
@@ -187,6 +239,13 @@ test("chat summary opens in the tools pane with context, tasks and produced arti
 	chats.b1.session = table.clone(chats.b1.session)
 	chats.b1.session.harness = "codex"
 	chats.b1.session.context_call = { input = 50000, cachedInput = 20000, output = 2000, reasoningOutput = 1500 }
+	chats.b1.context_report = {
+		harness = "codex", saved = true,
+		inventory = {
+			mcpTools = { { name = "read_page", serverName = "Docs", tokens = 320 } },
+			skills = { { name = "release-review", tokens = 76 } },
+		},
+	}
 	app:set_state("fixture.chats", chats)
 	app:frames(10)
 	app:click("#chat-header-environment")
@@ -196,11 +255,35 @@ test("chat summary opens in the tools pane with context, tasks and produced arti
 	for _, value in { "Cached input", "20,000", "Uncached input", "30,000", "Reasoning", "1,500", "Other output", "500" } do
 		expect(app:has(`{breakdown} >> "{value}"`)).to_be(true)
 	end
+	local tool_calls = '#workspace-summary-details >> role:button "Tool calls in this chat"'
+	expect(app:has(`{tool_calls} >> "3"`)).to_be(true)
+	app:scroll("#workspace-summary-details", 360)
+	app:frames(20)
+	app:click(tool_calls)
+	expect(app:has('#workspace-summary-details >> "Terminal commands"')).to_be(true)
+	expect(app:has('#workspace-summary-details >> "Build · check_release"')).to_be(true)
+	expect(app:has('#workspace-summary-context-usage >> "Tool call tokens"')).to_be(false)
 	expect(app:has(`{breakdown} >> "Showing the recorded totals for this chat."`)).to_be(false)
+	for _, row in {
+		{ "recorded_system_tools", "190 tokens" }, { "recorded_mcp_tools", "85 tokens" },
+		{ "available_mcp_tools", "320 tokens" }, { "available_skills", "76 tokens" },
+	} do
+		expect(app:wait(`{breakdown} >> #context-detail-{row[1]} >> "{row[2]}"`, { timeout_ms = 3000 })).to_be(true)
+	end
+	app:click('#workspace-summary-details >> #context-detail-available_skills >> role:button "Available skill listings"')
+	expect(app:has(`{breakdown} >> "release-review"`)).to_be(true)
+	expect(app:has(`{breakdown} >> "52,000 / 200,000 tokens"`)).to_be(true)
+	chats.b1.session.harness = "opencode"
 	chats.b1.session.context_call = nil
+	chats.b1.context_report = {
+		harness = "opencode", inventory = { workspaceSkills = { { name = "workspace-review", tokens = 48 } } },
+	}
 	app:set_state("fixture.chats", chats)
 	expect(app:wait(`{breakdown} >> "Showing the recorded totals for this chat."`, { timeout_ms = 3000 })).to_be(true)
 	expect(app:has(`{breakdown} >> "Cached input"`)).to_be(false)
+	expect(app:has(`{breakdown} >> #context-detail-recorded_system_tools >> "190 tokens"`)).to_be(true)
+	expect(app:has(`{breakdown} >> #context-detail-available_skills`)).to_be(false)
+	expect(app:wait(`{breakdown} >> #context-detail-workspace_skills >> "48 tokens"`, { timeout_ms = 3000 })).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
 

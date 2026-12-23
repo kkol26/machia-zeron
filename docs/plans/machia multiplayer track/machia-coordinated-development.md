@@ -1,10 +1,26 @@
 # Machia coordinated development plan
 
-Updated 17 December 2026 · Proposed delivery roadmap · 9 initiatives and 41 vertical slices
+Updated 22 December 2026 · Proposed delivery roadmap · 9 initiatives and 41 vertical slices
 
-**First milestone:** ask for a change in an ordinary local chat, steer it, run and annotate the result, verify it, integrate it into the actual Git target, then branch or restore an earlier turn after restarting Machia. No account, cloud deployment, second machine or new agent harness is required.
+**Local regression milestone.** Ask for a change in an ordinary local chat, steer it, run and annotate the result, verify it, integrate it into the actual Git target, then branch or restore an earlier turn after restarting Machia. No account, cloud deployment, second machine or new agent harness is required.
 
-**Start with [slice 1.1](slice-01.md).** Selecting a candidate currently marks the task completed. A queued dependent can therefore run before the target contains the change. Fix that observable failure first. Keep the existing Rust engine, Luau desktop, native agent adapters, task document, matrix, proposal cards and edge services. Make changes through the stack in each slice.
+**Current priority · Multiplayer.** Start [two parallel M1 assignments](prompts.md) under the [native coordination contract](coordination.md). Build live editing awareness and symbol intelligence inside Machia.
+
+## Multiplayer delivery order
+
+These milestones order the multiplayer work across the existing slices. The detailed slice numbers remain stable. The [initiative and handover contract](initiatives.md) defines the shared state, authority and acceptance scenarios.
+
+| Milestone | Demonstration | Existing slices |
+| --- | --- | --- |
+| M1 · See one board | Two test clients converge after restart, compaction and duplicate delivery. Imported rows trigger zero execution. Keep isolated until M2. | 4.1 |
+| M2 · Control project access | Invite across organisations, revoke live access, deny outsiders and inspect exported bytes. | 4.1, 4.5 |
+| M2.5 · See live edits | Two ordinary chats detect overlap without creating tasks. Isolated tracks avoid false warnings and stale activity expires. | 3, 4.1 |
+| M3 · Persist initiatives | Reconstruct intent, decisions, task graph and last recoverable code from another chat after abrupt shutdown. | 3, 4.1 |
+| M4 · Coordinate from any chat | Switch providers with a bounded briefing and permission-checked queries. Keep private history separate. | 1.5, 3 |
+| M5 · Authorise execution | Two users race to claim one task. Only the authorised winner runs on their own account. | 2.2, 4.2, 5 |
+| M6 · Transfer work | A teammate resumes a checkpoint on another machine and subscription. Fence a returning stale host. | 4.2, 5 |
+| M7 · Check changing contracts | Detect a changed signature, warn affected callers and coordinate reservations while unrelated edits continue. | 3, 4 |
+| M8 · Recover delivery | Reconcile a lost acknowledgement, one verified integration and one dependent start. Resume unattended work only under an active grant. | 1.4, 4.2, 5, 9 |
 
 ## Read the plan
 
@@ -20,7 +36,7 @@ Updated 17 December 2026 · Proposed delivery roadmap · 9 initiatives and 41 ve
 | [01 · Local change](slice-01.md) | Existing task pool | A real local app changes from chat, a dependent reads the integrated result, and a historical branch leaves the original intact. |
 | [02 · Workflows and governance](slice-02.md) | The local verification and intake paths exist | Edit workflow and authority visually or conversationally, compare candidates and recover a partially executed automation. |
 | [03 · Project intelligence](slice-03.md) | Task intake and enforceable grants exist | Two conversations combine compatible requests, expose a disagreement and continue unrelated work. |
-| [04 · Multiplayer and resources](slice-04.md) | Read-only transport can start after 1.1 | Two accounts on separate machines reconcile work, maintain private context and integrate once under current authority. |
+| [04 · Multiplayer and resources](slice-04.md) | Start isolated reconnect now. Shared execution requires M5 authority checks. | Two accounts on separate machines reconcile work, maintain private context and integrate once under current authority. |
 | [05 · Distributed execution](slice-05.md) | Shared dispatch is fenced | Quit a host, resume on another and stop activity with visible acknowledgements and cost. |
 | [06 · Prototypes, review and release](slice-06.md) | Local preview exists, remote operation uses 4.2 and 5.3 | Compare an alternative, review remotely, incorporate part and authorise a deployment. |
 | [07 · Assistant and personal work](slice-07.md) | Checkpoints, durable runs and decisions exist | Use Machia without a code project, teach a workflow, handle absence and undo a chain of changes. |
@@ -29,9 +45,9 @@ Updated 17 December 2026 · Proposed delivery roadmap · 9 initiatives and 41 ve
 
 The order sets release priorities. Start common capabilities in the first slice that needs them. For example, capture revision evidence in 01, reuse it for comparative scoring in 02 and extend it to guest review in 06. Do not wait for the full workflow editor to ship local verification. Do not turn on remote execution just because two boards agree.
 
-## First milestone, in merge order
+## Local regression checklist, in merge order
 
-All seven readiness discussions are recorded in the [decision register](decisions.md). Begin with 1.1. Apply the [interruption and recovery contract](architecture.md#interruption-and-recovery) across the existing slices. Keep Zeron’s default Stop behaviour.
+Use the following local slices as the regression checklist. Apply the [interruption and recovery contract](architecture.md#interruption-and-recovery) across the existing slices. Keep Zeron’s default Stop behaviour.
 
 | Slice | What lands together | Release check |
 | --- | --- | --- |

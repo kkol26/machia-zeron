@@ -142,6 +142,9 @@ local function find(list: { any }, id: string): number?
 end
 
 local answers: { [string]: (arg: any) -> any } = {
+	["sharing.project"] = function(arg: any)
+		return settled({ status = if arg.checkoutId == "borealis" then "local" else "disabled" })
+	end,
 	["account.me"] = function()
 		return settled(table.clone(me))
 	end,

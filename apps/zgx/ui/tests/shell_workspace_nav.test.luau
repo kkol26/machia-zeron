@@ -489,6 +489,152 @@ test("the project settings gear opens the task stages for that project", functio
 	expect(app:error()).to_be_nil()
 end)
 
+test("the project settings Sharing tab opens for the selected checkout", function()
+	local app = open()
+	app:command("empty_projects")
+	app:set_state("shell_zeron_projects", true)
+	app:frames(30)
+	app:click("#zeron-project-borealis-settings")
+	app:frames(30)
+	app:click('#project-settings >> role:tab "Sharing"')
+	app:frames(30)
+	expect(app:has("#project-settings >> #project-sharing-refresh")).to_be(true)
+	expect(app:has('#project-settings >> role:button "Link existing membership"')).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+test("the project tool dropdown shows one sidebar list at a time", function()
+	local app = open()
+	app:command("empty_projects")
+	app:set_state("shell_zeron_projects", true)
+	app:set_state("shell_workspace_project_documents", {
+		atlas = { docs = { { id = "atlas-notes", title = "Atlas notes", content = "" } }, folders = {} },
+		borealis = { docs = { { id = "release-notes", title = "Release notes", content = "Check the release notes." } }, folders = {} },
+	})
+	app:set_state("shell_workspace_project_workflows", {
+		borealis = { { id = "review", name = "Release review", instructions = "Review the release notes." } },
+	})
+	app:set_state("shell_workspace_project_sources", {
+		borealis = { { id = "handbook", name = "Release handbook", url = "https://example.com/handbook" } },
+	})
+	app:set_state("shell_workspace_project_commands", {
+		borealis = { state = "ready", snapshot = { actions = { { id = "check", name = "Check release", command = "echo check" } } } },
+	})
+	app:set_state("shell_bot_profiles", { { id = "release-bot", name = "Release Bot", harness = "codex", project = "borealis", archived = false } })
+	app:frames(30)
+	local function choose(trigger: string, label: string)
+		app:click(trigger)
+		app:frames(15)
+		app:click(`.dropdown-panel >> role:option "{label}"`)
+		app:frames(25)
+	end
+
+	local sidebar = "#sidebar-workspace-view >> #project-tools-sidebar-borealis"
+	local center = "#shell-workspace-destination >> #project-item-workspace"
+	local switch = "#zeron-project-borealis-switch"
+	local route_before = app:state("shell_route_path")
+	choose(switch, "Documents")
+	expect(app:has(sidebar .. " >> #project-doc-release-notes")).to_be(true)
+	expect(app:has(sidebar .. " >> #project-doc-atlas-notes")).to_be(false)
+	expect(app:has(sidebar .. ' >> role:heading "Workflows"')).to_be(false)
+	expect(app:has(sidebar .. ' >> role:heading "Bots"')).to_be(false)
+	expect(app:has(sidebar .. " >> #project-documents-new-folder")).to_be(true)
+	expect(app:has(sidebar .. " >> #project-workflows-add-section")).to_be(false)
+	expect(app:has('#workspace-project-list >> role:button "Ship the release"')).to_be(false)
+	expect(app:has('#workspace-project-list >> role:button "Fix the build"')).to_be(true)
+	local _, project_y = box(app, switch)
+	local _, documents_y = box(app, sidebar .. ' >> role:heading "Documents"')
+	expect(project_y < documents_y).to_be(true)
+	expect(app:has(center)).to_be(false)
+	expect(app:has("#zeron-project-tool-popup")).to_be(false)
+	expect(app:state("shell_route_path")).to_be(route_before)
+	app:click(sidebar .. " >> #project-doc-release-notes")
+	app:frames(25)
+	expect(app:has(center .. ' >> role:heading "Release notes"')).to_be(true)
+	expect(app:has(center .. ' >> "Check the release notes."')).to_be(true)
+
+	app:click("#zeron-project-borealis-settings")
+	app:frames(25)
+	app:click('role:dialog "Borealis" >> role:tab "Documents"')
+	app:frames(25)
+	expect(app:has('role:dialog "Borealis" >> #project-doc-release-notes')).to_be(true)
+	app:click('role:dialog "Borealis" >> role:button "Close"')
+	app:frames(25)
+	expect(app:has(center .. ' >> role:heading "Release notes"')).to_be(true)
+
+	local open_heading = "Release notes"
+	for _, item in {
+		{ tool = "Bots", row = 'role:button "Release Bot"', title = "Release Bot", action = "project-bot-detail-new-chat" },
+		{ tool = "Workflows", row = "#project-workflow-review-open", title = "Release review", action = "project-item-action" },
+		{ tool = "Commands", row = "#project-command-check-open", title = "Check release", action = "project-item-action" },
+		{ tool = "Sources", row = "#project-source-handbook-open", title = "Release handbook", action = "project-item-action" },
+	} do
+		choose(switch, item.tool)
+		expect(app:has(sidebar .. " >> #project-doc-release-notes")).to_be(false)
+		expect(app:has(sidebar .. " >> #project-workflows-add-section")).to_be(item.tool == "Workflows")
+		expect(app:has(sidebar .. ' >> role:heading "Bots"')).to_be(item.tool == "Bots")
+		expect(app:has(sidebar .. ' >> role:button "Bots"')).to_be(false)
+		expect(app:has(sidebar .. " >> #workspace-project-add-bot")).to_be(item.tool == "Bots")
+		expect(app:has(center .. ` >> role:heading "{open_heading}"`)).to_be(true)
+		app:click(sidebar .. " >> " .. item.row)
+		app:frames(25)
+		expect(app:has(center .. ` >> role:heading "{item.title}"`)).to_be(true)
+		expect(app:has(center .. " >> #" .. item.action)).to_be(true)
+		open_heading = item.title
+	end
+	choose(switch, "Threads")
+	expect(app:has(sidebar)).to_be(false)
+	expect(app:has(center .. ' >> role:heading "Release handbook"')).to_be(true)
+	app:click('#workspace-project-list >> role:button "Ship the release"')
+	app:frames(25)
+	expect(app:has(center)).to_be(false)
+	expect(app:state("shell_route_path")).to_be("/session/b1")
+	app:set_state("shell_zeron_projects", false)
+	app:set_state("shell_workspace_project", "borealis")
+	app:frames(25)
+	choose("#workspace-tool-switch", "Documents")
+	expect(app:has(sidebar .. " >> #project-doc-release-notes")).to_be(true)
+	expect(app:state("shell_route_path")).to_be("/session/b1")
+	expect(app:error()).to_be_nil()
+end)
+
+test("the project settings gear can reopen after the current chat's project refreshes", function()
+	local app = open()
+	app:click("#workspace-project-borealis")
+	app:frames(25)
+	app:click('#sidebar-workspace-view >> role:button "Ship the release"')
+	app:set_state("shell_zeron_projects", true)
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/session/b1")
+
+	app:click("#zeron-project-borealis-settings")
+	app:frames(25)
+	local settings = 'role:dialog "Borealis" >> #project-settings'
+	expect(app:has(settings)).to_be(true)
+
+	local catalog = table.clone(app:state("sessions"))
+	catalog.chats = table.clone(catalog.chats)
+	for i, chat in catalog.chats do
+		if chat.id == "b1" then
+			catalog.chats[i] = table.clone(chat)
+			catalog.chats[i].project = nil
+			break
+		end
+	end
+	app:set_state("sessions", catalog)
+	app:frames(25)
+	expect(app:state("shell_route_path")).to_be("/session/b1")
+	expect(app:has(settings)).to_be(true)
+	app:click('role:dialog "Borealis" >> role:button "Close"')
+	app:frames(25)
+	expect(app:state("shell_project_popup")).to_be_nil()
+	expect(app:has(settings)).to_be(false)
+	app:click("#zeron-project-borealis-settings")
+	app:frames(25)
+	expect(app:has(settings)).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
 test("project usage and archived chats open inside settings", function()
 	local app = open()
 	app:click("#workspace-project-atlas")

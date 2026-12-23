@@ -3434,10 +3434,60 @@ local function WorkflowLibraryBar(scope: Scope, pid: string?, base_stages: { Sdl
 		tasks_store.sync_workflows_to_engine(scope, pid, next_wfs, active_id)
 	end
 
+	local function save_required_outputs(next_outputs: { string })
+		local next_wfs = clone_workflow_list(wfs)
+		for _, wf in next_wfs do
+			if wf.id == viewing_wf.id then
+				wf.requiredOutputs = next_outputs
+				break
+			end
+		end
+		tasks_store.sync_workflows_to_engine(scope, pid, next_wfs, active_id)
+	end
+
+	local preset_outputs = viewing_wf.requiredOutputs or {}
+	local output_choices = { "Diff", "Screenshots", "Screen recording", "Markdown doc", "Tests summary" }
+	local output_pills: { Node } = {}
+	for _, label in output_choices do
+		local name = label
+		local active = false
+		for _, existing in preset_outputs do
+			if existing == name then
+				active = true
+				break
+			end
+		end
+		table.insert(output_pills, ds.Button {
+			id = `{prefix}-workflow-output-{string.lower((string.gsub(name, "%s+", "-")))}`,
+			tone = if active then "primary" else "secondary",
+			size = "xs",
+			on_click = function()
+				local updated: { string } = {}
+				local removed = false
+				for _, existing in preset_outputs do
+					if existing == name then
+						removed = true
+					else
+						table.insert(updated, existing)
+					end
+				end
+				if not removed then
+					table.insert(updated, name)
+				end
+				save_required_outputs(updated)
+			end,
+			ui.text { name, text_size = "$font.size.xs" },
+		})
+	end
+
 	return ui.column {
 		w_full = true,
 		gap = "$space.2",
-		ui.text { "Stage presets", text_size = "$font.size.sm", color = "$text.primary", weight = "$font.weight.semibold" },
+		ui.column {
+			gap = ui.raw(2, "workflows heading gap"),
+			ui.text { "Workflows", text_size = "$font.size.sm", color = "$text.primary", weight = "$font.weight.semibold" },
+			ui.text { "Model-agnostic templates: stages, loop caps, and required outputs. Models are assigned per Slant.", text_size = "$font.size.xs", color = "$text.secondary" },
+		},
 		ui.row {
 			id = `{prefix}-workflow-library`,
 			w_full = true,
@@ -3474,6 +3524,15 @@ local function WorkflowLibraryBar(scope: Scope, pid: string?, base_stages: { Sdl
 					ui.text { "Duplicate", text_size = "$font.size.xs" },
 				},
 			},
+		},
+		ui.row {
+			id = `{prefix}-workflow-required-outputs`,
+			w_full = true,
+			items = "center",
+			wrap = true,
+			gap = "$space.2",
+			ui.text { "Required outputs:", text_size = "$font.size.xs", color = "$text.secondary" },
+			table.unpack(output_pills),
 		},
 	}
 end
@@ -3515,6 +3574,52 @@ end)
 local function SlantsRoutingSection(scope: Scope, pid: string?, base_stages: { SdlcStage }, slants: { SlantDef }): Node
 	local prefix = if scope == "global" then "global" else "project"
 	local wfs, _, active_id = viewing_workflow_and_track(scope, pid, base_stages, false)
+	local expanded_slant = ui.use_state(nil :: string?)
+
+	local function load_slant_configs(): { [string]: tasks_store.SlantConfig }
+		local cur = tasks_store.settings:peek() or {}
+		local role = if scope == "project" and pid and pid ~= ""
+			then (cur.perProject or {})[pid] or cur.global or {}
+			else cur.global or {}
+		local copy: { [string]: tasks_store.SlantConfig } = {}
+		for k, v in (role.slants or {}) do
+			copy[k] = table.clone(v)
+		end
+		return copy
+	end
+
+	local function ensure_slant_config(map: { [string]: tasks_store.SlantConfig }, slant: SlantDef): tasks_store.SlantConfig
+		local key = string.lower(slant.id)
+		local cfg = map[key]
+		if not cfg then
+			cfg = {
+				guidance = slant.instructions or "",
+				tracks = {
+					{
+						id = `track-1`,
+						workflowId = slant.workflowId or active_id,
+						syncDownstream = true,
+						candidates = {
+							{ id = "cand-1", label = "Primary", stageModels = {} },
+						},
+					},
+				},
+			}
+			map[key] = cfg
+		elseif not cfg.tracks or #cfg.tracks == 0 then
+			cfg.tracks = {
+				{
+					id = `track-1`,
+					workflowId = slant.workflowId or active_id,
+					syncDownstream = true,
+					candidates = {
+						{ id = "cand-1", label = "Primary", stageModels = {} },
+					},
+				},
+			}
+		end
+		return cfg
+	end
 
 	local function set_default_workflow(wf_id: string)
 		local next_wfs = clone_workflow_list(wfs)
@@ -3601,6 +3706,16 @@ local function SlantsRoutingSection(scope: Scope, pid: string?, base_stages: { S
 				items = "center",
 				gap = "$space.1",
 				ds.IconButton {
+					id = `{prefix}-slant-expand-{slant.id}`,
+					icon = function() return if expanded_slant:get() == slant.id then "alt-arrow-up" else "alt-arrow-down" end,
+					label = `Configure {slant.name} tracks and candidates`,
+					size = "sm",
+					tone = "quiet",
+					on_click = function()
+						expanded_slant:set(if expanded_slant:peek() == slant.id then nil else slant.id)
+					end,
+				},
+				ds.IconButton {
 					id = `{prefix}-slant-edit-{slant.id}`,
 					icon = "pen",
 					label = `Edit {slant.name} guidance`,
@@ -3622,6 +3737,180 @@ local function SlantsRoutingSection(scope: Scope, pid: string?, base_stages: { S
 				},
 			},
 		})
+		table.insert(rows, ui.show(function() return expanded_slant:get() == slant.id end, function(): Node
+			local map = load_slant_configs()
+			local cfg = ensure_slant_config(map, slant)
+			local tracks = cfg.tracks or {}
+			local track_nodes: { Node } = {}
+			for t_idx, tr in tracks do
+				local track_index = t_idx
+				local cand_list = tr.candidates or {}
+				local cand_rows: { Node } = {}
+				for c_idx, cand in cand_list do
+					local cand_index = c_idx
+					table.insert(cand_rows, ui.row {
+						w_full = true,
+						items = "center",
+						justify = "between",
+						gap = "$space.2",
+						px = "$space.2",
+						py = "$space.1",
+						rounded = "$radius.sm",
+						bg = "$surface.base",
+						ui.row {
+							items = "center",
+							gap = "$space.2",
+							ds.Badge {
+								if cand_index == 1 then "Candidate 1 · Primary" else (cand.label or `Candidate {cand_index}`),
+								tone = if cand_index == 1 then "accent" else "neutral",
+								size = "sm",
+							},
+						},
+						if cand_index > 1 then ds.IconButton {
+							icon = "trash-bin-minimalistic",
+							label = `Remove candidate {cand_index}`,
+							size = "sm",
+							tone = "quiet",
+							on_click = function()
+								local next_map = load_slant_configs()
+								local next_cfg = ensure_slant_config(next_map, slant)
+								local t = (next_cfg.tracks or {})[track_index]
+								if t and t.candidates and #t.candidates > 1 then
+									table.remove(t.candidates, cand_index)
+									tasks_store.sync_slants_to_engine(scope, pid, next_map)
+								end
+							end,
+						} else nil,
+					})
+				end
+				table.insert(track_nodes, ui.column {
+					w_full = true,
+					gap = "$space.2",
+					p = "$space.2",
+					rounded = "$radius.md",
+					bg = "$surface.raised",
+					border = 1,
+					border_color = "$border.subtle",
+					ui.row {
+						w_full = true,
+						items = "center",
+						justify = "between",
+						gap = "$space.2",
+						ui.row {
+							items = "center",
+							gap = "$space.2",
+							ds.Badge { `Track {track_index}`, tone = if track_index == 1 then "accent" else "warning", size = "sm" },
+							SlantWorkflowSelect {
+								root_id = `{prefix}-slant-{slant.id}-track-{track_index}-wf`,
+								name = `{slant.name} track {track_index} workflow`,
+								current_wf_id = tr.workflowId or active_id,
+								workflows = wfs,
+								on_change = function(wf_id: string)
+									local next_map = load_slant_configs()
+									local next_cfg = ensure_slant_config(next_map, slant)
+									local t = (next_cfg.tracks or {})[track_index]
+									if t then
+										t.workflowId = wf_id
+										tasks_store.sync_slants_to_engine(scope, pid, next_map)
+									end
+								end,
+							},
+						},
+						if track_index > 1 then ds.IconButton {
+							icon = "trash-bin-minimalistic",
+							label = `Remove track {track_index}`,
+							size = "sm",
+							tone = "quiet",
+							on_click = function()
+								local next_map = load_slant_configs()
+								local next_cfg = ensure_slant_config(next_map, slant)
+								if next_cfg.tracks and #next_cfg.tracks > 1 then
+									table.remove(next_cfg.tracks, track_index)
+									tasks_store.sync_slants_to_engine(scope, pid, next_map)
+								end
+							end,
+						} else nil,
+					},
+					ui.column { w_full = true, gap = "$space.1", table.unpack(cand_rows) },
+					ui.row {
+						w_full = true,
+						items = "center",
+						justify = "between",
+						wrap = true,
+						gap = "$space.2",
+						ds.Button {
+							id = `{prefix}-slant-{slant.id}-track-{track_index}-add-candidate`,
+							tone = "ghost",
+							size = "xs",
+							on_click = function()
+								local next_map = load_slant_configs()
+								local next_cfg = ensure_slant_config(next_map, slant)
+								local t = (next_cfg.tracks or {})[track_index]
+								if t then
+									t.candidates = t.candidates or {}
+									local n = #t.candidates + 1
+									table.insert(t.candidates, {
+										id = `cand-{os.time()}-{n}`,
+										label = `Candidate {n}`,
+										stageModels = {},
+									})
+									tasks_store.sync_slants_to_engine(scope, pid, next_map)
+								end
+							end,
+							ui.text { "+ Add candidate", text_size = "$font.size.xs", color = "$text.secondary" },
+						},
+						ds.Switch {
+							value = function(): boolean
+								local cur_map = load_slant_configs()
+								local cur_cfg = cur_map[string.lower(slant.id)]
+								local t = cur_cfg and cur_cfg.tracks and cur_cfg.tracks[track_index]
+								return if t then t.syncDownstream ~= false else true
+							end,
+							label = "Keep downstream stages synced",
+							on_change = function(on: boolean)
+								local next_map = load_slant_configs()
+								local next_cfg = ensure_slant_config(next_map, slant)
+								local t = (next_cfg.tracks or {})[track_index]
+								if t then
+									t.syncDownstream = on
+									tasks_store.sync_slants_to_engine(scope, pid, next_map)
+								end
+							end,
+						},
+					},
+				})
+			end
+			return ui.column {
+				id = `{prefix}-slant-tracks-{slant.id}`,
+				w_full = true,
+				gap = "$space.2",
+				px = "$space.3",
+				pb = "$space.3",
+				table.unpack(track_nodes),
+				ds.Button {
+					id = `{prefix}-slant-{slant.id}-add-track`,
+					tone = "secondary",
+					size = "xs",
+					on_click = function()
+						local next_map = load_slant_configs()
+						local next_cfg = ensure_slant_config(next_map, slant)
+						next_cfg.tracks = next_cfg.tracks or {}
+						local n = #next_cfg.tracks + 1
+						local alt_wf = (wfs[2] and wfs[2].id) or active_id
+						table.insert(next_cfg.tracks, {
+							id = `track-{os.time()}-{n}`,
+							workflowId = alt_wf,
+							syncDownstream = true,
+							candidates = {
+								{ id = `cand-{os.time()}-1`, label = "Primary", stageModels = {} },
+							},
+						})
+						tasks_store.sync_slants_to_engine(scope, pid, next_map)
+					end,
+					ui.text { "+ Add track (pit another workflow)", text_size = "$font.size.xs" },
+				},
+			}
+		end))
 	end
 
 	return ui.column {

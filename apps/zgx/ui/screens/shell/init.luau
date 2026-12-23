@@ -519,6 +519,10 @@ return function(): Node
 				return scheduled.Workspace()
 			elseif destination == "tasks" then
 				return tasks.Workspace()
+			elseif destination == "project_item" then
+				return boundary.screen(boundary.named("shell.boundary.screen.project_item"), "@app/screens/shell/sidebar", function(Sidebar): Node
+					return Sidebar.ProjectItemWorkspace()
+				end)
 			elseif destination == "sdlc_matrix" then
 				return boundary.screen(boundary.named("shell.boundary.screen.sdlc_matrix"), "@app/screens/shell/sdlc_matrix", function(SdlcMatrix): Node
 					local pid = view.tool_project:get()

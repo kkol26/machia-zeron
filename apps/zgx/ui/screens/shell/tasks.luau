@@ -1587,6 +1587,8 @@ local function project_summary(project: sessions.Project?, list: { tasks_store.P
 		else
 			table.insert(details, kind)
 		end
+		local selected = tasks_store.short_rev((t :: any).selectedCandidateRevision)
+		if selected then table.insert(details, `Selected {selected}`) end
 		local receipt = ((t :: any).integrationReceipts or {})
 		for _, item in receipt do
 			if item.verified then table.insert(details, `{item.targetRef} · {tasks_store.short_rev(item.candidateRevision)}`) end
@@ -2089,6 +2091,11 @@ function M.Workspace(project_id: string?, visible: (() -> boolean)?): Node
 				local sel_id = tasks_store.selected_task_id:peek()
 				local sel_task: tasks_store.ProjectTask? = nil
 				for _, t in filtered do
+					-- Keep unapproved orchestrator proposal drafts inside their chat proposal card
+					-- instead of leaking into the Kanban Backlog column.
+					if tasks_store.status_kind(t) == "proposed" and t.originProposalId and t.originProposalId ~= "" then
+						continue
+					end
 					local l = tasks_store.kanban_layer_of(t)
 					table.insert(layers_map[l], t)
 					if sel_id and t.id == sel_id then

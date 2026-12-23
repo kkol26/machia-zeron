@@ -37,9 +37,24 @@ describe("projectRoute org-scoped multiplayer routing", () => {
       new Request("https://edge.zeron.sh/project-tasks/org-a/proj-1/stats"),
       env,
       "u1",
-      "org-b"
+      "org-b",
+      "legacy-fixture"
     );
     expect(res?.status).toBe(403);
+  });
+
+  it("routes cross-org membership operations with separate caller and project identities", async () => {
+    const { env, calls } = makeEnv();
+    const request = new Request("https://edge.zeron.sh/project-tasks/org-a/proj-1/invite-accept", {
+      method: "POST",
+      headers: { authorization: "Bearer synthetic", "x-zeron-project-org": "spoofed" },
+      body: JSON.stringify({ token: "synthetic" }),
+    });
+    const res = await projectRoute(request, env, "u1", "org-b");
+    expect(res?.status).toBe(200);
+    expect(calls[0].headers.get(AUTH_ORG_HEADER)).toBe("org-b");
+    expect(calls[0].headers.get("x-zeron-project-org")).toBe("org-a");
+    expect(calls[0].headers.get("authorization")).toBeNull();
   });
 
   it("routes org members to proj1/{orgId}/{projectId} with auth headers", async () => {

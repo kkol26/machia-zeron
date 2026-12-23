@@ -4146,13 +4146,37 @@ return function(props: Props): Node
 			ui.column {
 				min_w = 0,
 				gap = "$space.1",
-				ui.text {
-					props.title or "Proposed subtasks",
-					text_size = "$font.size.md",
-					line_height = "$font.line.md",
-					weight = "$font.weight.semibold",
-					color = "$text.primary",
-					wrap = true,
+				ui.row {
+					items = "center",
+					gap = "$space.2",
+					ui.text {
+						props.title or "Proposed subtasks",
+						text_size = "$font.size.md",
+						line_height = "$font.line.md",
+						weight = "$font.weight.semibold",
+						color = "$text.primary",
+						wrap = true,
+					},
+					ui.show(function(): boolean
+						for _, task in batch_tasks:get() do
+							if tasks_store.status_kind(task) == "proposed" then
+								return true
+							end
+						end
+						return false
+					end, function(): Node
+						return badge.Badge {
+							function(): string
+								local planned_runs = 0
+								for _, t in batch_tasks:get() do
+									planned_runs += math.max(1, #(t.sdlcTracks or {}))
+								end
+								return if planned_runs == 1 then "Draft · 1 run" else `Draft · {planned_runs} runs`
+							end,
+							tone = "neutral",
+							size = "sm",
+						}
+					end),
 				},
 				ui.text {
 					function(): string
@@ -4327,7 +4351,7 @@ return function(props: Props): Node
 						for _, im in tr.implementers or {} do
 							table.insert(impl_parts, slot_sig(im))
 						end
-						table.insert(segs, `T{tr.id}:{slot_sig(tr.implementer)}/{table.concat(impl_parts, ",")}/{tostring(tr.implementerCouncil)}:{table.concat(p_ids, ";")}`)
+						table.insert(segs, `T{tr.id}:{tr.workflowId or ""}:{tr.candidateLabel or ""}:{slot_sig(tr.implementer)}/{table.concat(impl_parts, ",")}/{tostring(tr.implementerCouncil)}:{table.concat(p_ids, ";")}`)
 					end
 					return table.concat(segs, ":")
 				end

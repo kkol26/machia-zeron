@@ -34,6 +34,16 @@ local function words(key: string): string
 	return locale.s(`panel.summary.{key}`)
 end
 
+local tool_kinds = {
+	exec = "command", readFile = "read", writeFile = "write", editFile = "edit", applyPatch = "edit",
+	search = "search", glob = "list", webSearch = "web_search", webFetch = "web_fetch", todo = "plan", mcp = "mcp",
+}
+
+local function tool_name(tool: store.ToolCount): string
+	if tool.name and tool.server then return `{tool.server} · {tool.name}` end
+	return tool.name or words(`tool_{tool_kinds[tool.kind] or "other"}`)
+end
+
 local function project_task_state(task: tasks.ProjectTask): ds.TaskStatusState
 	local layer = tasks.kanban_layer_of(task)
 	if layer == "done" then
@@ -193,31 +203,63 @@ return function(id: string, dismiss: () -> (), focus: (() -> ())?, max_height: (
 		local fraction = ContextUsage.fraction(usage())
 		return if fraction then locale.s("ds.composer.context.percent", { n = math.floor(fraction * 100 + 0.5) }) else ""
 	end, function()
+		local tool_calls = ui.computed(function(): { store.ToolCount }
+			-- The host has the recorded parts even when long replies keep their UI blocks off screen.
+			messages()
+			return store.context_tools(id) or {}
+		end)
+		local call_count = ui.computed(function(): number
+			local total = 0
+			for _, tool in tool_calls:get() do total += tool.count end
+			return total
+		end)
 		local report = ui.use_state(nil :: ContextUsage.Report?)
+		local recorded = ui.computed(function(): { ContextUsage.EstimateGroup }
+			local current = report:get()
+			if current and current.messageBreakdown then return {} end
+			local system: ContextUsage.EstimateGroup = { key = "recorded_system_tools", entries = {} }
+			local mcp: ContextUsage.EstimateGroup = { key = "recorded_mcp_tools", entries = {} }
+			local skills: ContextUsage.EstimateGroup = { key = "recorded_skills", entries = {} }
+			for _, tool in tool_calls:get() do
+				local tokens = tool.estimated_tokens
+				if tokens == nil then continue end
+				local group = if tool.kind == "mcp" then mcp
+					elseif tool.kind == "unknown" and string.lower(tool.name or "") == "skill" then skills
+					else system
+				table.insert(group.entries, { name = tool_name(tool), tokens = tokens })
+			end
+			local groups = {}
+			for _, group in { system, mcp, skills } do
+				if #group.entries > 0 then table.insert(groups, group) end
+			end
+			return groups
+		end)
 		local loading = ui.use_state(false)
 		local request = 0
 		local last_attempt = ""
-		local model: string? = nil
+		local source: string? = nil
 		ui.on_cleanup(function() request += 1 end)
 		ui.effect(function()
 			local current = chat()
-			if not current or current.harness ~= "claude-code" then
+			if not current then
 				request += 1
 				last_attempt = ""
-				model = nil
+				source = nil
 				report:set(nil)
 				loading:set(false)
 				return
 			end
-			if current.model ~= model then
+			local runtime = current.harness
+			local selection = `{runtime}:{current.model}`
+			if selection ~= source then
 				request += 1
 				report:set(nil)
 				loading:set(false)
 			end
-			model = current.model
+			source = selection
 			-- Refresh once when opened and when a turn settles with new totals.
 			local usage_key = if current.running then "running" else `{current.context_tokens}/{current.context_window}`
-			local key = `{model}:{usage_key}`
+			local key = `{selection}:{usage_key}`
 			if last_attempt == key or (current.running and report:peek()) then return end
 			last_attempt = key
 			local ticket = request + 1
@@ -225,7 +267,8 @@ return function(id: string, dismiss: () -> (), focus: (() -> ())?, max_height: (
 			loading:set(true)
 			store.context_report(id):after(function(value: ContextUsage.Report?)
 				if ticket ~= request then return end
-				report:set(value)
+				-- Older saved Claude reports predate the harness field.
+				report:set(if value and (value.harness or "claude-code") == runtime then value else nil)
 				loading:set(false)
 			end, function()
 				if ticket ~= request then return end
@@ -238,7 +281,20 @@ return function(id: string, dismiss: () -> (), focus: (() -> ())?, max_height: (
 				usage = usage,
 				report = function() return report:get() end,
 				loading = function() return loading:get() end,
+				recorded = function() return recorded:get() end,
 			},
+			ui.show(function() return call_count:get() > 0 end, section(words("tool_calls"), "terminal", function()
+				return ContextUsage.grouped(call_count:get())
+			end, function()
+				return ui.each(tool_calls, function(_item: store.ToolCount, _index: number, row: State<store.ToolCount>): Node
+					return PanelHome.Row {
+						label = function() return tool_name(row:get()) end,
+						tooltip = function() return tool_name(row:get()) end,
+						trail = ds.Text { function() return ContextUsage.grouped(row:get().count) end,
+							text_size = "$font.size.xs", color = "$text.secondary", tabular = true },
+					}
+				end, { key = function(tool: store.ToolCount) return ui.json.encode({ tool.kind, tool.server or "", tool.name or "" }) end, w_full = true })
+			end, false, true)),
 			ui.show(function() return #attached_files:get() > 0 end, PanelHome.Heading { label = words("attached_files") }),
 			ui.each(attached_files, function(file: AttachedFile): Node
 				return PanelHome.Row { icon = file.icon :: any, label = file.name, tooltip = file.name }

@@ -49,12 +49,16 @@ pub mod commands;
 pub mod commit_credit;
 pub mod delegation;
 pub mod orchestration;
+pub mod context_briefing;
 pub mod credentials;
+pub mod decision_store;
 pub mod deferred;
+pub mod delivery_reconcile;
 pub mod desktop_notify;
 pub mod device_stats;
 pub mod diff_sync;
 pub mod doc_host;
+pub mod execution_gate;
 mod fs_watch;
 mod git_tree;
 pub mod harness_updates;
@@ -71,9 +75,18 @@ mod model_catalogs;
 pub mod model_publish;
 mod plugin_agents;
 pub mod plugins;
+pub mod portable_checkpoint;
 pub mod profile;
 pub mod project_actions;
+pub mod project_coordination;
 pub mod project_tasks;
+pub mod coordination_client;
+pub mod coordination_runtime;
+pub mod scope_awareness;
+pub mod shared_board;
+mod project_sharing;
+mod room_runtime;
+pub mod symbol_index;
 pub mod registry;
 pub mod remote_terminals;
 pub mod repos;
@@ -212,6 +225,8 @@ pub struct EngineCore {
     pub remote_terminals: remote_terminals::RemoteTerminals,
     pub project_actions: ProjectActionsStore,
     pub project_tasks: ProjectTasksHost,
+    pub project_coordination: project_coordination::ProjectCoordination,
+    project_sharing: project_sharing::ProjectSharing,
     pub previews: zeron_preview::PreviewService,
     pub change_requests: CheckoutChangeRequests,
     pub diff_sync: CheckoutDiffSync,
@@ -457,6 +472,8 @@ impl EngineCore {
             profile.user_id(),
         );
         sessions.set_project_tasks(project_tasks.clone());
+        let project_coordination = project_coordination::ProjectCoordination::new(data_dir);
+        sessions.set_project_coordination(project_coordination.clone());
         let previews = zeron_preview::PreviewService::new(
             profile.store_root().join("previews.json"),
             device_id.clone(),
@@ -573,6 +590,7 @@ impl EngineCore {
             data_dir.to_path_buf(),
             viewport_focus.clone(),
         )
+        .with_project_coordination(project_coordination.clone())
         .spawn();
         Ok(Self {
             sessions,
@@ -586,6 +604,8 @@ impl EngineCore {
             remote_terminals: Default::default(),
             project_actions,
             project_tasks,
+            project_coordination,
+            project_sharing: project_sharing::ProjectSharing::new(data_dir),
             previews,
             change_requests,
             diff_sync,
@@ -631,6 +651,7 @@ impl EngineCore {
 
     /// Attach the auth service (before building the RPC service / relays).
     pub fn set_auth(&self, auth: Auth) {
+        self.project_sharing.restore(auth.clone(), self.device_id.clone(), self.workspace.clone(), self.project_coordination.clone());
         self.plugins.attach_auth(auth.clone());
         self.mcp_servers.attach_auth(auth.clone());
         *self
@@ -769,6 +790,8 @@ impl EngineCore {
         .with_harness_updates(self.harness_updates.clone())
         .with_viewport_focus(self.viewport_focus.clone())
         .with_plugins(self.plugins.clone())
+        .with_project_sharing(self.project_sharing.clone())
+        .with_project_coordination(self.project_coordination.clone())
         .with_mcp_servers(self.mcp_servers.clone())
         .with_project_tasks(self.project_tasks.clone());
         if let Some(links) = self.links() {
@@ -790,6 +813,7 @@ impl EngineCore {
     /// draining. Connected sockets remain authorized by their handshake, so
     /// clearing credentials alone is not a security boundary.
     pub fn disconnect_edge(&self) {
+        self.project_sharing.disconnect();
         self.previews.stop();
         if let Some(links) = self.links() {
             links.disconnect_all();

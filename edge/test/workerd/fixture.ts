@@ -24,6 +24,11 @@ import { handleVaultRoute } from "../../src/vault-routes";
 import { handleUserDirectoryRoute } from "../../src/user-directory";
 import { handleOnboardingRoute } from "../../src/onboarding-routes";
 import { handlePluginKeyRoute } from "../../src/plugin-keys";
+import projectRoomFixture from "../project-room-fixture";
+import membershipFixture from "../project-membership-fixture";
+export { ProjectRoom } from "../project-room-fixture";
+export { MembershipFixtureRoom } from "../project-membership-fixture";
+export { ProjectRoom as ProductionProjectRoom } from "../../src/project-room";
 export { DeviceRoom } from "../../src/device-room";
 export { ChatRoom } from "../../src/chat-room";
 export { PreviewRoom } from "../../src/preview-room";
@@ -209,8 +214,20 @@ const json = (value: unknown, status = 200) =>
  * runner gates) — all through the production `forward`.
  */
 export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env & {
+    MEMBERSHIP_TEST_ROOMS: DurableObjectNamespace;
+    MEMBERSHIP_PRODUCTION_ROOMS: DurableObjectNamespace;
+  }, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname.startsWith("/project-tasks/")) {
+      if (url.hostname === "project-m2.test") {
+        return membershipFixture.fetch(request, { ...env, PROJECT_ROOMS: env.MEMBERSHIP_TEST_ROOMS });
+      }
+      if (url.hostname === "project-m2-production.test") {
+        return membershipFixture.fetch(request, { ...env, PROJECT_ROOMS: env.MEMBERSHIP_PRODUCTION_ROOMS });
+      }
+      return projectRoomFixture.fetch(request, env);
+    }
     const release = await releaseRoute(request, env, url);
     if (release) return release;
     const modelList = await modelListRoute(request, env, url);

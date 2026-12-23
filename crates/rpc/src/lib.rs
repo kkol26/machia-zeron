@@ -308,6 +308,13 @@ pub mod methods {
     pub const COMPLETE_PROJECT_TASK: &str = "CompleteProjectTask";
     pub const STOP_PROJECT_TASK: &str = "StopProjectTask";
     pub const RESUME_PROJECT_TASK: &str = "ResumeProjectTask";
+    pub const RETRY_PROJECT_TASK: &str = "RetryProjectTask";
+    // M4 paginated read-only coordination queries
+    pub const QUERY_ACTIVE_SCOPES: &str = "QueryActiveScopes";
+    pub const QUERY_DECISIONS: &str = "QueryDecisions";
+    pub const QUERY_SYMBOL_CHANGES: &str = "QuerySymbolChanges";
+    pub const QUERY_PROJECT_DEPENDENCIES: &str = "QueryProjectDependencies";
+    pub const QUERY_RECENT_INTEGRATIONS: &str = "QueryRecentIntegrations";
     pub const REVISE_TASK_STAGE: &str = "ReviseTaskStage";
     pub const REMOVE_TASK_FROM_BOARD: &str = "RemoveTaskFromBoard";
     pub const RESTORE_TASK_TO_BOARD: &str = "RestoreTaskToBoard";
@@ -959,6 +966,12 @@ pub fn agent_allowed(method: &str) -> bool {
             // reading the project pool, and reading/tuning role instructions.
             | methods::PROPOSE_SUBTASKS
             | methods::LIST_PROJECT_TASKS
+            | methods::RETRY_PROJECT_TASK
+            | methods::QUERY_ACTIVE_SCOPES
+            | methods::QUERY_DECISIONS
+            | methods::QUERY_SYMBOL_CHANGES
+            | methods::QUERY_PROJECT_DEPENDENCIES
+            | methods::QUERY_RECENT_INTEGRATIONS
             | methods::GET_TASK_SETTINGS
             | methods::SET_TASK_SETTINGS
             // Commands on any of the person's devices (Zeron MCP's
@@ -1214,6 +1227,12 @@ mod tests {
         for method in [
             methods::PROPOSE_SUBTASKS,
             methods::LIST_PROJECT_TASKS,
+            methods::RETRY_PROJECT_TASK,
+            methods::QUERY_ACTIVE_SCOPES,
+            methods::QUERY_DECISIONS,
+            methods::QUERY_SYMBOL_CHANGES,
+            methods::QUERY_PROJECT_DEPENDENCIES,
+            methods::QUERY_RECENT_INTEGRATIONS,
             methods::GET_TASK_SETTINGS,
             methods::SET_TASK_SETTINGS,
         ] {

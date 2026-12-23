@@ -65,6 +65,8 @@ export type TrackProcess = {
 export type ProposalTrack = {
 	id: number,
 	name: string?,
+	workflowId: string?,
+	candidateLabel: string?,
 	stages: { ResolvedSdlcStage }?,
 	implementer: ModelSlot?,
 	implementers: { ModelSlot }?,
@@ -81,7 +83,27 @@ export type WorkflowTrack = {
 export type WorkflowPreset = {
 	id: string,
 	name: string,
+	stages: { SdlcStage }?,
+	requiredOutputs: { string }?,
 	tracks: { WorkflowTrack },
+}
+
+export type SlantCandidate = {
+	id: string,
+	label: string?,
+	stageModels: { [string]: { ModelSlot } }?,
+}
+
+export type SlantTrackBinding = {
+	id: string,
+	workflowId: string,
+	syncDownstream: boolean?,
+	candidates: { SlantCandidate }?,
+}
+
+export type SlantConfig = {
+	guidance: string?,
+	tracks: { SlantTrackBinding }?,
 }
 
 export type ReviewPair = {
@@ -419,6 +441,28 @@ function M.sync_sdlc_pipeline_to_engine(
 	end
 end
 
+function M.sync_slants_to_engine(
+	scope: "project" | "global",
+	project_id: string?,
+	slants: { [string]: SlantConfig }
+)
+	local current = M.settings:peek()
+	if type(current) ~= "table" then current = {} end
+	local global = table.clone(current.global or {})
+	local per_project = table.clone(current.perProject or {})
+	local target = if scope == "project" and project_id and project_id ~= ""
+		then table.clone(per_project[project_id] or global)
+		else global
+	target.slants = slants
+	if target ~= global and project_id then per_project[project_id] = target end
+	local next_settings = { global = global, perProject = per_project }
+	M.settings:set({ global = global, perProject = per_project, autoQueueProjects = current.autoQueueProjects })
+	local ok, prom = pcall(M.save_settings, next_settings)
+	if ok and (type(prom) == "table" or type(prom) == "userdata") and prom.after then
+		prom:after(function() end, function() end)
+	end
+end
+
 function M.sync_workflows_to_engine(
 	scope: "project" | "global",
 	project_id: string?,
@@ -448,9 +492,15 @@ function M.sync_workflows_to_engine(
 					sdlcPipeline = encoded_stages,
 				})
 			end
+			local wf_stages: { any } = {}
+			for _, st in (wf.stages or {}) do
+				table.insert(wf_stages, to_engine_stage(st))
+			end
 			table.insert(encoded_wfs, {
 				id = wf.id,
 				name = wf.name,
+				stages = wf_stages,
+				requiredOutputs = wf.requiredOutputs or {},
 				tracks = encoded_tracks,
 			})
 		end
@@ -1236,14 +1286,15 @@ function M.evaluate_dependencies(t: ProjectTask, all_tasks: { ProjectTask }): { 
 				canResolve = not delivered,
 			})
 		else
-			local req_rev = M.short_rev(edge.requiredRevision or (prereq and (prereq :: any).selectedCandidateRevision))
+			-- Match the engine's full revision identity. Only abbreviate for display.
+			local required = edge.requiredRevision or (prereq and (prereq :: any).selectedCandidateRevision)
+			local req_rev = M.short_rev(required)
 			local receipts = if prereq then ((prereq :: any).integrationReceipts or {}) else {}
 			local matched: any = nil
 			local wrong: any = nil
 			for _, r in receipts do
 				if type(r) == "table" and r.verified then
-					local r_rev = M.short_rev(r.candidateRevision)
-					local rev_ok = req_rev == nil or r_rev == req_rev
+					local rev_ok = required == nil or r.candidateRevision == required
 					if rev_ok and r.targetRef == target_ref then
 						matched = r
 					elseif rev_ok and r.targetRef ~= target_ref then

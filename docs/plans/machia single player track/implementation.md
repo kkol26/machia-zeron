@@ -2,7 +2,7 @@
 
 [Roadmap](README.md)
 
-This checkout contains a partial implementation. The graduation exercise with two real conversations, an isolated second desktop and a corrected build remains open.
+See the [local test notes](manual-checks.md) for automated coverage and optional manual checks.
 
 ## Try the local path
 

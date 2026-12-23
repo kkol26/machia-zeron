@@ -836,10 +836,16 @@ local function component(props: Props): Node
 	local function start_clock()
 		if not ticking then
 			ticking = anime.animate(clock, {
-				value = clock:peek() + 1e7,
-				duration = 1e7,
+				value = clock:peek() + 1000,
+				duration = 1000,
 				ease = "linear",
 				onUpdate = settle,
+				onComplete = function()
+					if ticking then
+						ticking = nil
+						start_clock()
+					end
+				end,
 			})
 		end
 	end

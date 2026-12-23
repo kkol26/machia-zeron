@@ -13,7 +13,6 @@ search.index(M.ID, M.TITLE, "sdlc models matrix pipeline slant orchestrator task
 	{ key = "matrix", title = "Stages", terms = "pipeline stages slants model settings" },
 	{ key = "task_manager", title = "Queue", terms = "orchestrator triage overlap" },
 	{ key = "workspace", title = "Workspace", terms = "task edits checkout isolation" },
-	{ key = "caps", title = "Review limits", terms = "quorum retries ci gate review iterations" },
 	{ key = "retention", title = "Completed tasks", terms = "remove completed tasks board retention" },
 })
 
@@ -21,8 +20,6 @@ function M.view(project_id: string?, project_name: string?, workspace_id: string
 	local loaded = ui.use_state(false)
 	local saving = ui.use_state(false)
 	local overlap = ui.use_state(true)
-	local ci_limit = ui.use_state("2")
-	local review_limit = ui.use_state("3")
 	local retention = ui.use_state("manual")
 	local days = ui.use_state("14")
 	local problem = ui.use_state("")
@@ -31,11 +28,8 @@ function M.view(project_id: string?, project_name: string?, workspace_id: string
 	end
 	tasks.load_settings():after(function(settings: any)
 		local current = role(settings)
-		local reviewer = current.reviewer or {}
 		local policy = current.boardRetention or {}
 		overlap:set((current.taskManager or {}).midFlightOverlapCheck ~= false)
-		ci_limit:set(tostring(reviewer.maxCiRetries or 2))
-		review_limit:set(tostring(reviewer.maxReviewIterations or 3))
 		retention:set(if policy.mode ~= "afterDays" then "manual" elseif policy.days == 7 then "7" elseif policy.days == 30 then "30" else "custom")
 		if policy.days then days:set(tostring(policy.days)) end
 		loaded:set(true)
@@ -64,20 +58,6 @@ function M.view(project_id: string?, project_name: string?, workspace_id: string
 			saving:set(false)
 			if restore then restore() end
 			toast.show { title = "Could not save task settings", body = tostring(err), tone = "danger" }
-		end)
-	end
-
-	local function save_review()
-		local ci, review = tonumber(ci_limit:peek()), tonumber(review_limit:peek())
-		if not ci or not review or ci % 1 ~= 0 or review % 1 ~= 0 or ci < 0 or ci > 255 or review < 0 or review > 255 then
-			problem:set("Enter retry limits from 0 to 255.")
-			return
-		end
-		problem:set("")
-		save(function(current)
-			local reviewer = table.clone(current.reviewer or {})
-			reviewer.maxCiRetries, reviewer.maxReviewIterations = ci, review
-			current.reviewer = reviewer
 		end)
 	end
 
@@ -130,18 +110,6 @@ function M.view(project_id: string?, project_name: string?, workspace_id: string
 									overlap:set((role(tasks.settings:peek()).taskManager or {}).midFlightOverlapCheck ~= false)
 								end)
 							end,
-						},
-					},
-				}),
-				review_controls = search.anchor("caps", ds.Settings.Group {
-					ds.Settings.Row {
-						label = "Limits",
-						stacked = true,
-						control = ui.column {
-							w_full = true, gap = "$space.2",
-							ds.TextField { label = "Maximum CI retries", value = ci_limit, disabled = disabled },
-							ds.TextField { label = "Maximum review iterations", value = review_limit, disabled = disabled },
-							ds.Button { size = "sm", disabled = disabled, on_click = save_review, ui.text { "Save limits" } },
 						},
 					},
 				}),

@@ -991,7 +991,7 @@ pub enum SlantStageOverride {
 }
 
 /// One user-configurable stage in the post-orchestrator SDLC pipeline.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SdlcStage {
     pub id: String,
@@ -1076,6 +1076,10 @@ pub struct ProposalTrack {
     pub id: u32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_label: Option<String>,
     /// The resolved stages of this workflow at planning time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stages: Vec<ResolvedSdlcStage>,
@@ -1135,14 +1139,79 @@ pub struct WorkflowTrack {
     pub sdlc_pipeline: Vec<SdlcStage>,
 }
 
-/// Named, user-creatable workflow definition containing 1..N parallel tracks and per-slant stage settings.
+/// Model-agnostic named workflow template containing ordered stages and required outputs.
+/// Models are assigned per Slant via `SlantConfig`.
+/// Legacy `tracks` are retained for backwards-compatible deserialization.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowPreset {
     pub id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<SdlcStage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_outputs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<WorkflowTrack>,
+}
+
+impl WorkflowPreset {
+    /// Returns the workflow's ordered stages, falling back to the first legacy track's pipeline.
+    pub fn effective_stages(&self) -> &[SdlcStage] {
+        if !self.stages.is_empty() {
+            &self.stages
+        } else if let Some(track) = self.tracks.first() {
+            &track.sdlc_pipeline
+        } else {
+            &[]
+        }
+    }
+}
+
+/// One candidate model assignment for a workflow track inside a `SlantConfig`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SlantCandidate {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// Per-stage model assignments keyed by `SdlcStage::id`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stage_models: BTreeMap<String, Vec<ModelSlot>>,
+}
+
+/// One workflow track bound to a slant, with 1..N candidates (same workflow, different models).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlantTrackBinding {
+    pub id: String,
+    pub workflow_id: String,
+    /// When true, downstream non-Work stages inherit model assignments from Candidate 1.
+    #[serde(default = "default_true")]
+    pub sync_downstream: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<SlantCandidate>,
+}
+
+impl Default for SlantTrackBinding {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            workflow_id: String::new(),
+            sync_downstream: true,
+            candidates: Vec::new(),
+        }
+    }
+}
+
+/// First-class slant configuration combining routing guidance, workflow tracks, and model candidates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SlantConfig {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub guidance: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracks: Vec<SlantTrackBinding>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1185,6 +1254,9 @@ pub struct TaskRoleSettings {
     pub active_workflow_id: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub slant_guidance: BTreeMap<String, String>,
+    /// First-class slant configs mapping lowercase slant keys to guidance + tracks + candidates.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub slants: BTreeMap<String, SlantConfig>,
     /// None keeps legacy rules or inherits global rules. An empty map removes all rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion_rules: Option<BTreeMap<String, CompletionRule>>,
@@ -1848,6 +1920,8 @@ mod tests {
             WorkflowPreset {
                 id: "wf-verified".into(),
                 name: "Default Verified".into(),
+                stages: Vec::new(),
+                required_outputs: Vec::new(),
                 tracks: vec![WorkflowTrack {
                     id: "track-a".into(),
                     name: "Track A".into(),
@@ -1857,6 +1931,8 @@ mod tests {
             WorkflowPreset {
                 id: "wf-compare".into(),
                 name: "Full vs Lean Compare".into(),
+                stages: Vec::new(),
+                required_outputs: Vec::new(),
                 tracks: vec![
                     WorkflowTrack { id: "track-a".into(), name: "Full".into(), sdlc_pipeline: Vec::new() },
                     WorkflowTrack { id: "track-b".into(), name: "Lean".into(), sdlc_pipeline: Vec::new() },
@@ -1872,5 +1948,112 @@ mod tests {
         assert_eq!(decoded.find_workflow("wf-verified").map(|w| w.tracks.len()), Some(1));
         assert_eq!(decoded.find_workflow("wf-compare").map(|w| w.tracks.len()), Some(2));
         assert!(decoded.find_workflow("missing").is_none());
+    }
+
+    #[test]
+    fn model_agnostic_workflow_and_slant_config_roundtrip() {
+        let slot = |harness, model: &str| ModelSlot {
+            harness,
+            model: model.into(),
+            effort: None,
+            fast: None,
+            device_target: None,
+        };
+        let impl_stage = SdlcStage {
+            id: "impl".into(),
+            name: "Implement".into(),
+            kind: SdlcStageKind::Work,
+            ..Default::default()
+        };
+        let review_stage = SdlcStage {
+            id: "review".into(),
+            name: "Review".into(),
+            kind: SdlcStageKind::Review,
+            max_iterations: Some(2),
+            loop_target: Some("impl".into()),
+            ..Default::default()
+        };
+        let wf_ui = WorkflowPreset {
+            id: "wf-ui".into(),
+            name: "UI Feature".into(),
+            stages: vec![impl_stage.clone(), review_stage],
+            required_outputs: vec!["Screenshots".into(), "Screen recording".into()],
+            tracks: Vec::new(),
+        };
+        assert_eq!(wf_ui.effective_stages().len(), 2);
+
+        let wf_legacy = WorkflowPreset {
+            id: "wf-old".into(),
+            name: "Legacy".into(),
+            stages: Vec::new(),
+            required_outputs: Vec::new(),
+            tracks: vec![WorkflowTrack {
+                id: "track-a".into(),
+                name: "Track A".into(),
+                sdlc_pipeline: vec![impl_stage],
+            }],
+        };
+        assert_eq!(wf_legacy.effective_stages().len(), 1);
+
+        let mut role = TaskRoleSettings::default();
+        role.workflows = vec![wf_ui, wf_legacy];
+        role.slants.insert(
+            "frontend".into(),
+            SlantConfig {
+                guidance: "UI components and layout changes".into(),
+                tracks: vec![
+                    SlantTrackBinding {
+                        id: "track-1".into(),
+                        workflow_id: "wf-ui".into(),
+                        sync_downstream: true,
+                        candidates: vec![
+                            SlantCandidate {
+                                id: "cand-1".into(),
+                                label: "Primary".into(),
+                                stage_models: BTreeMap::from([
+                                    ("impl".into(), vec![slot(HarnessId::ClaudeCode, "claude-sonnet-4-6")]),
+                                    ("review".into(), vec![slot(HarnessId::Codex, "gpt-5.3")]),
+                                ]),
+                            },
+                            SlantCandidate {
+                                id: "cand-2".into(),
+                                label: "Comparison".into(),
+                                stage_models: BTreeMap::from([
+                                    ("impl".into(), vec![slot(HarnessId::Codex, "gpt-5.3")]),
+                                ]),
+                            },
+                        ],
+                    },
+                    SlantTrackBinding {
+                        id: "track-2".into(),
+                        workflow_id: "wf-old".into(),
+                        sync_downstream: true,
+                        candidates: vec![SlantCandidate {
+                            id: "cand-3".into(),
+                            label: "Fast".into(),
+                            stage_models: BTreeMap::from([
+                                ("impl".into(), vec![slot(HarnessId::Antigravity, "gemini-pro")]),
+                            ]),
+                        }],
+                    },
+                ],
+            },
+        );
+
+        let encoded = serde_json::to_value(&role).unwrap();
+        let decoded: TaskRoleSettings = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, role);
+        assert_eq!(decoded.slants["frontend"].tracks.len(), 2);
+        assert_eq!(decoded.slants["frontend"].tracks[0].candidates.len(), 2);
+
+        // Legacy settings JSON without `slants`, `stages`, or `requiredOutputs` still deserializes.
+        let legacy_json = serde_json::json!({
+            "workflows": [{ "id": "wf-1", "name": "Old", "tracks": [] }],
+            "slantGuidance": { "backend": "API changes" }
+        });
+        let legacy_decoded: TaskRoleSettings = serde_json::from_value(legacy_json).unwrap();
+        assert!(legacy_decoded.slants.is_empty());
+        assert_eq!(legacy_decoded.slant_guidance.get("backend").map(String::as_str), Some("API changes"));
+        assert!(legacy_decoded.workflows[0].stages.is_empty());
     }
 }

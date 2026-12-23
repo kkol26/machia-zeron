@@ -4,6 +4,14 @@
 
 Grouped by the planning conversation. Later clarifications govern. Ranges identify topics, not blanket assent to every example or suggested number. Slice IDs locate the delivery tests.
 
+## 22 December 2026 · Multiplayer transition
+
+- Use [M1–M8](machia-coordinated-development.md#multiplayer-delivery-order) for sequencing. Require M5 authority before shared execution.
+- Build [live awareness and symbol intelligence](coordination.md) inside Machia. AgentMash and Cork are references only. Introduce passive warnings at M2.5 and semantic checks at M7.
+- A persistent initiative links many tasks and chats. Any authorised chat can coordinate. Keep the dedicated coordinator optional. Deterministic services handle continuity and ask for model reasoning only when funded.
+- Execution belongs to an authorised participant or an explicitly sponsored budget. Accepting work never transfers an account. Access to shared context alone grants no execution rights.
+- Use [portable checkpoints and fenced claims](initiatives.md) for takeover. Keep raw conversations private by default. Cross-provider continuity must survive the original host going offline.
+
 | Questions | Agreed direction and qualifications | Slices |
 | --- | --- | --- |
 | 1–5 | Visible orchestration by default. Hide routine UI separately from disabling orchestration. Merge compatible intent and inform both. Resolve incompatible intent through sequential shared cards, options, free text, counterproposals and approvals. Everyone can override by default unless governance restricts it. Natural language roles become editable rules. | 1.5, 2.2, 3.2–3.3 |

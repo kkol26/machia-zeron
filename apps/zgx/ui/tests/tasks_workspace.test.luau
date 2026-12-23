@@ -275,7 +275,8 @@ test("taskboard orchestrator uses configured model and updates when Model Settin
 
 	app:click("#workspace-project-atlas")
 	app:frames(20)
-	app:click("#workspace-tool-model_settings")
+	-- Mount the settings panel as in shell_workspace_nav. The old rail is gone.
+	app:set_state("shell_workspace_project_tool", "model_settings")
 	app:frames(25)
 	expect(app:has("#project-view-model-settings")).to_be(true)
 	app:click('#project-model-slot-orchestrator >> role:button "Model"')
@@ -707,6 +708,34 @@ test("taskboard keeps verification and delivery separate for the selected revisi
 	app:frames(10)
 	expect(app:state("calls")).to_contain("preview:candidate:stop:run-old:123456789")
 	expect(app:has('role:button "Stop 12345678"')).to_be(false)
+	expect(app:error()).to_be_nil()
+end)
+
+test("taskboard summary requires the full selected revision on the target across chats", function()
+	local app = open_taskboard()
+	app:resize(1800, 900)
+	local function show(version: number, received: string, target: string)
+		local execution = { kind = "single", implementer = { harness = "codex", model = "gpt" } }
+		app:set_state("tasks.pool", { projectId = "atlas", conflicts = {}, tasks = {
+			{ id = "engine", projectId = "atlas", originChatId = "a1", title = "Expose revision", version = version,
+				status = { kind = "needsHumanReview" }, execution = execution, selectedCandidateRevision = "abcdef0123",
+				integrationReceipts = { { verified = true, candidateRevision = received, targetRef = target } } },
+			{ id = "board", projectId = "atlas", originChatId = "a2", title = "Display revision",
+				status = { kind = "queued" }, execution = execution, declaredDeps = { "engine" }, targetRef = "main" },
+		} })
+		app:frames(20)
+	end
+	show(1, "abcdef0456", "main")
+	app:click("#tasks-view-summary")
+	app:frames(20)
+	expect(app:has('#task-summary >> "Needs abcdef0 on main · queued"')).to_be(true)
+	expect(app:has('#task-summary >> "Ready"')).to_be(false)
+	show(2, "abcdef0123", "feature")
+	expect(app:has('#task-summary >> "needsHumanReview · Selected abcdef0 · feature · abcdef0"')).to_be(true)
+	expect(app:has('#task-summary >> "abcdef0 is on feature only. · queued"')).to_be(true)
+	expect(app:has('#task-summary >> "Ready"')).to_be(false)
+	show(3, "abcdef0123", "main")
+	expect(app:has('#task-summary >> "Ready"')).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
 

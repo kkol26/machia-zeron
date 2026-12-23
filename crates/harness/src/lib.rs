@@ -108,7 +108,7 @@ impl TurnControl {
         let send = self.context_reports.lock().ok()?.clone()?;
         let (reply, receive) = tokio::sync::oneshot::channel();
         send.try_send(reply).ok()?;
-        tokio::time::timeout(std::time::Duration::from_secs(8), receive)
+        tokio::time::timeout(std::time::Duration::from_secs(20), receive)
             .await
             .ok()?
             .ok()?
@@ -962,7 +962,6 @@ async fn end_child(child: &mut process::Child, kill_grace: std::time::Duration) 
         }
         let _ = child.start_kill();
         let _ = child.wait().await;
-        return;
     }
     #[cfg(not(windows))]
     {

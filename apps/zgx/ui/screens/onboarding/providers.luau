@@ -205,7 +205,7 @@ local function install(): Node
 					w_full = true,
 					ui.show(function()
 						return top() ~= a.id
-					end, ds.Settings.Rule()),
+					end, function() return ds.Settings.Rule() end),
 					ds.ProviderCard.InstallRow({ name = a.name, mark = a.mark :: string, manual = not a.can_install }, function()
 						return row:get().installing
 					end, function()

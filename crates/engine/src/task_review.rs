@@ -256,8 +256,7 @@ fn build_comparison_review_prompt(
          \n\
          Respond with ONLY valid JSON matching this schema:\n\
          {{\n\
-           \"recommendedAttemptId\": \"<attempt id>\",\n\
-           \"summary\": \"comparison summary explaining why the winner is strongest\",\n\
+           \"summary\": \"neutral objective comparison of each candidate's findings, tradeoffs, and verification results without recommending a winner\",\n\
            \"verdicts\": [\n\
              {{ \"attemptId\": \"<id>\", \"verdict\": \"approve|request_changes\", \"summary\": \"...\" }}\n\
            ]\n\
@@ -328,20 +327,16 @@ pub fn parse_review_verdict(slot: &ModelSlot, raw: &str, iteration: u8) -> Revie
 
 fn parse_shared_comparison(
     raw: &str,
-    attempts: &[(&AttemptRun, String)],
+    _attempts: &[(&AttemptRun, String)],
 ) -> SharedComparisonVerdict {
     if let Some(json_str) = extract_json_object(raw)
-        && let Ok(parsed) = serde_json::from_str::<SharedComparisonVerdict>(&json_str)
+        && let Ok(mut parsed) = serde_json::from_str::<SharedComparisonVerdict>(&json_str)
     {
+        parsed.recommended_attempt_id = None;
         return parsed;
     }
-    let fallback_winner = attempts
-        .iter()
-        .find(|(a, _)| a.ci_results.iter().all(|c| c.passed))
-        .or_else(|| attempts.first())
-        .map(|(a, _)| a.id.clone());
     SharedComparisonVerdict {
-        recommended_attempt_id: fallback_winner,
+        recommended_attempt_id: None,
         summary: truncate_chars(raw.trim(), 600),
         verdicts: Vec::new(),
     }
@@ -548,5 +543,17 @@ mod tests {
 
         let majority = vec![approve.clone(), approve, reject];
         assert!(aggregate_council(majority, CouncilQuorum::Majority).approved);
+    }
+
+    #[test]
+    fn shared_comparison_stays_neutral_without_recommendation() {
+        let raw = r#"{"recommendedAttemptId":"att-1","summary":"A is smaller; B adds caching.","verdicts":[]}"#;
+        let parsed = parse_shared_comparison(raw, &[]);
+        assert_eq!(parsed.recommended_attempt_id, None);
+        assert_eq!(parsed.summary, "A is smaller; B adds caching.");
+
+        let fallback = parse_shared_comparison("Plain text comparison", &[]);
+        assert_eq!(fallback.recommended_attempt_id, None);
+        assert_eq!(fallback.summary, "Plain text comparison");
     }
 }

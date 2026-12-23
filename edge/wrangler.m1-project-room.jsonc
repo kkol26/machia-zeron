@@ -1,0 +1,16 @@
+{
+  "name": "zeron-m1-project-room-fixture",
+  "main": "test/project-room-fixture.ts",
+  "compatibility_date": "2026-07-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [
+      { "name": "PROJECT_ROOMS", "class_name": "ProjectRoom" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["ProjectRoom"] }
+  ],
+  "vars": { "AUTH_MODE": "dev" }
+}

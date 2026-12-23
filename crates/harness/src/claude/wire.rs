@@ -55,8 +55,12 @@ impl ControlResponseBody {
             "categories": body["categories"], "totalTokens": body["totalTokens"],
             "maxTokens": body["maxTokens"], "autoCompactThreshold": body["autoCompactThreshold"],
             "isAutoCompactEnabled": body["isAutoCompactEnabled"], "mcpTools": body["mcpTools"],
+            "systemTools": body["systemTools"], "deferredBuiltinTools": body["deferredBuiltinTools"],
+            "systemPromptSections": body["systemPromptSections"],
             "mcpInstructions": body["mcpInstructions"], "memoryFiles": body["memoryFiles"],
             "agents": body["agents"], "skills": body["skills"],
+            "messageBreakdown": body["messageBreakdown"],
+            "harness": "claude-code", "detail": "full",
         }))
     }
 
@@ -631,7 +635,7 @@ pub(crate) fn initialize_request_line(request_id: &str) -> String {
 pub(crate) fn context_report_request_line(request_id: &str) -> String {
     json!({
         "type": "control_request", "request_id": request_id,
-        "request": { "subtype": "get_context_usage", "detail": "summary" },
+        "request": { "subtype": "get_context_usage", "detail": "full" },
     })
     .to_string()
 }
@@ -755,12 +759,16 @@ mod tests {
     fn context_report_control_keeps_runtime_categories_and_compaction() {
         let request: Value = serde_json::from_str(&context_report_request_line("context-1")).unwrap();
         assert_eq!(request["request_id"], "context-1");
-        assert_eq!(request["request"], json!({ "subtype": "get_context_usage", "detail": "summary" }));
+        assert_eq!(request["request"], json!({ "subtype": "get_context_usage", "detail": "full" }));
 
         let frame = json!({ "type": "control_response", "response": {
             "request_id": "context-1", "subtype": "success", "response": {
                 "categories": [{ "id": "messages", "name": "Messages", "tokens": 8000, "kind": "used" }],
                 "totalTokens": 8000, "maxTokens": 200000, "isAutoCompactEnabled": true, "autoCompactThreshold": 180000,
+                "systemTools": [{ "name": "Bash", "tokens": 123 }],
+                "deferredBuiltinTools": [{ "name": "Task", "tokens": 321, "isLoaded": false }],
+                "messageBreakdown": { "toolCallTokens": 700, "toolResultTokens": 1200,
+                    "toolCallsByType": [{ "name": "Bash", "callTokens": 700, "resultTokens": 1200 }] },
             },
         }});
         let Frame::ControlResponse(frame) = parse_frame(&frame.to_string()).unwrap() else {
@@ -769,6 +777,11 @@ mod tests {
         let report = frame.response.context_report().unwrap();
         assert_eq!(report["categories"][0]["tokens"], 8000);
         assert_eq!(report["autoCompactThreshold"], 180000);
+        assert_eq!(report["detail"], "full");
+        assert_eq!(report["systemTools"][0]["tokens"], 123);
+        assert_eq!(report["deferredBuiltinTools"][0]["tokens"], 321);
+        assert_eq!(report["messageBreakdown"]["toolCallTokens"], 700);
+        assert_eq!(report["messageBreakdown"]["toolCallsByType"][0]["resultTokens"], 1200);
         assert!(ControlResponseBody { subtype: "error".into(), response: Some(report), ..Default::default() }.context_report().is_none());
     }
 

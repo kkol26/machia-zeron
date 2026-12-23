@@ -16,13 +16,15 @@ use super::{ToolDef, Tools};
 pub(super) const PROPOSE_SUBTASKS: &str = "propose_subtasks";
 pub(super) const LIST_PROJECT_TASKS: &str = "list_project_tasks";
 pub(super) const GET_PROJECT_TASK: &str = "get_project_task";
+pub(super) const RETRY_PROJECT_TASK: &str = "retry_project_task";
 pub(super) const GET_TASK_INSTRUCTIONS: &str = "get_task_instructions";
 pub(super) const UPDATE_TASK_INSTRUCTIONS: &str = "update_task_instructions";
 
-pub(super) const NAMES: [&str; 5] = [
+pub(super) const NAMES: [&str; 6] = [
     PROPOSE_SUBTASKS,
     LIST_PROJECT_TASKS,
     GET_PROJECT_TASK,
+    RETRY_PROJECT_TASK,
     GET_TASK_INSTRUCTIONS,
     UPDATE_TASK_INSTRUCTIONS,
 ];
@@ -120,6 +122,19 @@ pub(super) fn catalog() -> Vec<ToolDef> {
                 "properties": {
                     "task_id": { "type": "string" },
                     "project_id": { "type": "string" }
+                },
+                "required": ["task_id"]
+            }),
+        },
+        ToolDef {
+            name: RETRY_PROJECT_TASK,
+            description: "Retry an existing Failed or NeedsDecision project task by moving it back to PendingTriage without creating a duplicate task proposal.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string", "description": "ID of the existing task to retry." },
+                    "project_id": { "type": "string", "description": "Project id (defaults to the current chat's project)." },
+                    "note": { "type": "string", "description": "Optional note explaining what changed or why the task is being retried." }
                 },
                 "required": ["task_id"]
             }),
@@ -228,6 +243,13 @@ struct GetProjectTaskArgs {
     project_id: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct RetryProjectTaskArgs {
+    task_id: String,
+    project_id: Option<String>,
+    note: Option<String>,
+}
+
 #[derive(Debug, Deserialize, Default)]
 struct GetTaskInstructionsArgs {
     project_id: Option<String>,
@@ -280,6 +302,7 @@ impl Tools {
             PROPOSE_SUBTASKS => self.propose_subtasks(super::parse(args)?).await,
             LIST_PROJECT_TASKS => self.list_project_tasks(super::parse(args)?).await,
             GET_PROJECT_TASK => self.get_project_task(super::parse(args)?).await,
+            RETRY_PROJECT_TASK => self.retry_project_task(super::parse(args)?).await,
             GET_TASK_INSTRUCTIONS => self.get_task_instructions(super::parse(args)?).await,
             UPDATE_TASK_INSTRUCTIONS => self.update_task_instructions(super::parse(args)?).await,
             _ => return Err(format!("unknown task tool: {name}")),
@@ -408,6 +431,20 @@ impl Tools {
             Some(t) => Ok(t),
             None => anyhow::bail!("task '{}' not found in project '{}'", args.task_id, project_id),
         }
+    }
+
+    async fn retry_project_task(&self, args: RetryProjectTaskArgs) -> anyhow::Result<Value> {
+        let project_id = self.resolve_project_id(args.project_id.as_deref()).await?;
+        self.zeron
+            .call(
+                methods::RETRY_PROJECT_TASK,
+                json!({
+                    "projectId": project_id,
+                    "taskId": args.task_id,
+                    "note": args.note,
+                }),
+            )
+            .await
     }
 
     async fn get_task_instructions(&self, args: GetTaskInstructionsArgs) -> anyhow::Result<Value> {

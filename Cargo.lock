@@ -8523,6 +8523,7 @@ dependencies = [
  "zeron-proto",
  "zeron-rpc",
  "zeron-sync",
+ "zeron-syntax",
  "zeron-term-link",
  "zeron-theme",
  "zeron-update",
@@ -8758,6 +8759,7 @@ dependencies = [
 name = "zeron-syntax"
 version = "0.3.20"
 dependencies = [
+ "sha2",
  "thiserror 2.0.20",
  "tree-sitter",
  "tree-sitter-bash",

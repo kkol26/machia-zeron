@@ -27,8 +27,8 @@
 //!   modes; auto-accept edits is `"untrusted"` + `workspace-write` (every
 //!   command but codex's known-safe reads is asked, even inside the
 //!   sandbox; file changes are accepted); supervised is `"untrusted"` +
-//!   `read-only`. A title run stays `"never"`
-//!   + `read-only`. `item/commandExecution/requestApproval`,
+//!   `read-only`. A title run stays `"never"` with `read-only`.
+//!   `item/commandExecution/requestApproval`,
 //!   `item/fileChange/requestApproval` and `item/permissions/requestApproval`
 //!   the mode does not cover round-trip through
 //!   [`RunControls::request_input`] as a yes/no question (a refusal
@@ -63,6 +63,7 @@
 //!   unresponsive; the stream always ends with `Done { status: Interrupted }`.
 
 pub(crate) mod catalog;
+mod context;
 mod elicitation;
 mod normalize;
 pub mod npm_repair;
@@ -1519,12 +1520,11 @@ fn prompt_input(text: &str) -> Value {
     let mut input = vec![json!({"type": "text", "text": invocation_prompt(text)})];
     let mut seen = std::collections::HashSet::new();
     for (_, invocation) in invocation_links(text) {
-        if let Invocation::Skill { name, path, .. } = invocation {
-            if !zeron_proto::invocation::native_skill_identity(&path)
-                && seen.insert((name.clone(), path.clone()))
-            {
-                input.push(json!({"type": "skill", "name": name, "path": path}));
-            }
+        if let Invocation::Skill { name, path, .. } = invocation
+            && !zeron_proto::invocation::native_skill_identity(&path)
+            && seen.insert((name.clone(), path.clone()))
+        {
+            input.push(json!({"type": "skill", "name": name, "path": path}));
         }
     }
     Value::Array(input)
@@ -2062,6 +2062,7 @@ async fn run_session(session: Session) {
     }
 
     let mut router = TurnRouter::default();
+    let context_cwd = voice_context.cwd.clone();
     let _voice_bridge = realtime.map(|controls| {
         realtime::attach(
             client.clone(),
@@ -2156,9 +2157,19 @@ async fn run_session(session: Session) {
     // [`crate::shutdown_agent`]).
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut torn_down: Vec<crate::process::Tracked> = Vec::new();
+    let mut context_reports = turn.serve_context_reports();
 
     'main: loop {
         tokio::select! {
+            Some(reply) = context_reports.recv(), if !interrupted => {
+                let client = client.clone();
+                let thread = thread_id.clone();
+                let cwd = context_cwd.clone();
+                tokio::spawn(async move {
+                    let _ = reply.send(context::report(&client, &thread, &cwd).await);
+                });
+            },
+
             inc = incoming.recv() => match inc {
                 Some(Incoming::Notification { method, params }) => {
                 // Foreign-thread traffic FIRST: a child thread's turn/thread

@@ -550,9 +550,7 @@ do
 		id = "delegating_done",
 		title = "s2 handed it over",
 		run = function()
-			local list = table.clone(store.messages:peek())
-			list[#list] = handing(false)
-			store.messages:set(list)
+			store.messages:set_key({ #store.messages:peek() }, handing(false))
 			publish("s2", { running = false })
 		end,
 	}

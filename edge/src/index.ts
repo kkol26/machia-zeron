@@ -263,6 +263,9 @@ export default {
     const chatResponse = chatRoute(request, env, auth.userId, auth.orgId, chatRunner);
     if (chatResponse) return chatResponse;
 
+    if (parts[0] === "project-tasks" && auth.kind !== "user") {
+      return Response.json({ error: "forbidden" }, { status: 403 });
+    }
     const projectResponse = projectRoute(request, env, auth.userId, auth.orgId);
     if (projectResponse) return projectResponse;
 

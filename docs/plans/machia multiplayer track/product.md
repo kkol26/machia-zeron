@@ -4,6 +4,8 @@
 
 Machia is the assistant and the collaborative environment. A person can use it without writing code, connecting a provider for storage or creating a Machia account. The same software supports a developer shipping a local change and a team coordinating work across machines.
 
+In a shared project, open any authorised chat to ask what changed, continue an initiative or delegate a task. Show who is working, what can be recovered and whose account will run the next step. The Project Orchestrator is an optional overview. See [the onboarding handover](initiatives.md#what-a-teammate-sees) for the cross-provider experience.
+
 ## Start where the user already is
 
 Open to the existing default layout. Onboarding can capture intent in memory. Introduce capabilities at relevant moments, propose personalisation and let people decline it. Home brings together the assistant, personal tasks, recent work and unified inbox. A project groups people, files, tools, knowledge and outcomes. It may have zero, one or several repositories. Organisations and workspaces are optional.

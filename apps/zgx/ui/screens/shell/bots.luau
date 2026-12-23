@@ -268,32 +268,38 @@ local function chats(id: string): { sessions.Chat }
 	return result
 end
 
+local function bot_details(id: string, archived: () -> boolean, chat_row: (() -> sessions.Chat) -> Node): Node
+	return ui.column {
+		w_full = true,
+		ui.each(ui.computed(function(): { sessions.Chat } return chats(id) end), function(_chat: sessions.Chat, _index: number, current: State<sessions.Chat>): Node
+			return chat_row(function(): sessions.Chat return current:get() end)
+		end, { key = function(chat: sessions.Chat): string return chat.id end, w_full = true }),
+		ui.row {
+			gap = "$space.2",
+			chip("open_folder", "folder", function()
+				ui.call("bots.open_folder", { id = id }):after(function() end, fail)
+			end),
+			ui.presence(archived, function(is_archived: boolean): Node
+				return chip(if is_archived then "restore" else "archive", if is_archived then "archive-up-minimalistic" else "archive-minimalistic",
+					function()
+						ui.call("bots.archive", { id = id, archived = not is_archived }):after(function() end, fail)
+					end)
+			end),
+		},
+	}
+end
+
 local function row_details(id: string, signal: State<Bot>, chat_row: (() -> sessions.Chat) -> Node): Node
 	return ui.presence(function() return expanded:get() == id end, function(open): Node
 		if not open then return ui.div {} end
 		return ui.column {
-			w_full = true,
-			pl = "$space.4",
-			ui.each(ui.computed(function(): { sessions.Chat } return chats(id) end), function(_chat: sessions.Chat, _index: number, current: State<sessions.Chat>): Node
-				return chat_row(function(): sessions.Chat return current:get() end)
-			end, { key = function(chat: sessions.Chat): string return chat.id end, w_full = true }),
-			ui.row {
-				gap = "$space.2",
-				chip("open_folder", "folder", function()
-					ui.call("bots.open_folder", { id = id }):after(function() end, fail)
-				end),
-				ui.presence(function(): boolean return signal:get().archived end, function(archived): Node
-					return chip(if archived then "restore" else "archive", if archived then "archive-up-minimalistic" else "archive-minimalistic",
-						function()
-							ui.call("bots.archive", { id = id, archived = not archived }):after(function() end, fail)
-						end)
-				end),
-			},
+			w_full = true, pl = "$space.4",
+			bot_details(id, function() return signal:get().archived end, chat_row),
 		}
 	end, { w_full = true })
 end
 
-local function row(bot: Bot, signal: State<Bot>, chat_row: (() -> sessions.Chat) -> Node, open_session: (string) -> ()): Node
+local function row(bot: Bot, signal: State<Bot>, chat_row: (() -> sessions.Chat) -> Node, open_session: (string) -> (), select_bot: ((string) -> ())?): Node
 	local id = bot.id
 	local function is_open(): boolean return expanded:get() == id end
 	return ui.column {
@@ -313,7 +319,9 @@ local function row(bot: Bot, signal: State<Bot>, chat_row: (() -> sessions.Chat)
 				rounded = "$radius.md",
 				label = function(): string return signal:get().name end,
 				hover = { bg = "$hover" },
-				on_click = function() expanded:set(if is_open() then nil else id) end,
+				on_click = function()
+					if select_bot then select_bot(id) else expanded:set(if is_open() then nil else id) end
+				end,
 				ds.Icon { name = "bot", size = 16 },
 				ui.text {
 					function(): string return signal:get().name end,
@@ -327,7 +335,7 @@ local function row(bot: Bot, signal: State<Bot>, chat_row: (() -> sessions.Chat)
 			ui.show(function(): boolean return not signal:get().archived end,
 				chip("new_chat", "pen-new-square", function() start(id, open_session) end, "workspace-bot-chat-" .. id)),
 		},
-		row_details(id, signal, chat_row),
+		if not select_bot then row_details(id, signal, chat_row) else nil,
 	}
 end
 
@@ -364,7 +372,7 @@ local function settings_row(bot: Bot, signal: State<Bot>, chat_row: (() -> sessi
 	}
 end
 
-function M.body(open: State<boolean>?, chat_row: (() -> sessions.Chat) -> Node, open_session: (string) -> (), project: string?, query: State<string>?): Node
+function M.body(open: State<boolean>?, chat_row: (() -> sessions.Chat) -> Node, open_session: (string) -> (), project: string?, query: State<string>?, select_bot: ((string) -> ())?): Node
 	local displayed = ui.computed(function(): { Bot }
 		local search = tool_settings.query(query)
 		local result = {}
@@ -377,7 +385,7 @@ function M.body(open: State<boolean>?, chat_row: (() -> sessions.Chat) -> Node, 
 		return result
 	end)
 	local function render_row(bot: Bot, _index: number, signal: State<Bot>): Node
-		return if open then row(bot, signal, chat_row, open_session) else settings_row(bot, signal, chat_row, open_session)
+		return if open then row(bot, signal, chat_row, open_session, select_bot) else settings_row(bot, signal, chat_row, open_session)
 	end
 	local options = { key = function(bot: Bot): string return bot.id end, w_full = true }
 	local function empty_message(): string
@@ -416,6 +424,45 @@ function M.body(open: State<boolean>?, chat_row: (() -> sessions.Chat) -> Node, 
 		}),
 	}
 	return if open then ui.show(open, content) else content
+end
+
+function M.detail(project: string, id: string, chat_row: (() -> sessions.Chat) -> Node, open_session: (string) -> ()): Node
+	local bot = ui.computed(function(): Bot?
+		for _, entry in rows:get() do
+			if entry.id == id and entry.project == project then return entry end
+		end
+		return nil
+	end)
+	local function present(): boolean return bot:get() ~= nil end
+	local function archived(): boolean
+		local current = bot:get()
+		return current == nil or current.archived
+	end
+	return ui.column {
+		id = "project-bot-detail", w_full = true, items = "center",
+		ui.show(function() return not present() end, ds.EmptyState {
+			icon = "bot", title = ui.t("shell.workspace.project_item_missing"),
+		}),
+		ui.show(present, ds.Settings.Page {
+			title = function(): string
+				local current = bot:get()
+				return if current then current.name else ""
+			end,
+			ui.row {
+				gap = "$space.2",
+				ui.show(function() return not archived() end, ds.Button {
+					id = "project-bot-detail-new-chat", size = "sm",
+					on_click = function() start(id, open_session) end,
+					ui.text { label("new_chat") },
+				}),
+				ds.Button {
+					id = "project-bot-detail-edit", size = "sm", tone = "secondary", on_click = function() edit(id) end,
+					ui.text { ui.t("common.edit") },
+				},
+			},
+			bot_details(id, archived, chat_row),
+		}),
+	}
 end
 
 function M.dialog(): Node

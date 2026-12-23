@@ -16,14 +16,14 @@ local project = ui.state("completion_rule_project", nil :: string?)
 local editing = ui.state("completion_rule_editing", nil :: string?)
 local name = ui.state("completion_rule_name", "")
 local instructions = ui.state("completion_rule_instructions", "")
-local target = ui.state("completion_rule_target", "output" :: string)
+local target = ui.state("completion_rule_target", "merge" :: string)
 
 local function edit(project_id: string?, id: string?, rule: tasks.CompletionRule?)
 	project:set(project_id)
 	editing:set(id)
 	name:set(if rule then rule.name else "")
 	instructions:set(if rule then rule.instructions else "")
-	target:set(if rule then rule.target else "output")
+	target:set(if rule then rule.target else "merge")
 	open:set(true)
 end
 
@@ -142,6 +142,7 @@ function M.View(project_id: string?, compact: boolean): Node
 					ui.text { function() return row:get().rule.instructions end, text_size = "$font.size.xs", color = "$text.secondary", truncate = true },
 				},
 				if not compact and (item.id == "output" or item.id == "merge") then badge.Badge { "Default", tone = "neutral", size = "sm" } else nil,
+				if item.rule.target == "output" then badge.Badge { "Legacy · moved to Workflow", tone = "warning", size = "sm" } else nil,
 				icon_button {
 					icon = "pen",
 					label = function() return `Edit {row:get().rule.name}` end,

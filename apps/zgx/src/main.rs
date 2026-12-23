@@ -72,6 +72,7 @@ mod session_home;
 mod sessions;
 mod settings;
 mod tasks;
+mod project_sharing;
 #[cfg(target_os = "macos")]
 mod system_sound;
 mod terminal;
@@ -860,6 +861,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         projects::install(&host);
         // Project Task Pool, Task Manager, and multi-model orchestration (src/tasks.rs).
         tasks::install(&host);
+        project_sharing::install(&host);
         // A session's files (src/files.rs): the files pane and editor.
         files::install(cx, &host);
         library::install(&host);

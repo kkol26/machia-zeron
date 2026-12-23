@@ -40,6 +40,7 @@ local route = require("@app/screens/shell/route")
 local M = {}
 
 export type Message = Transcript.Message
+export type ToolCount = { kind: string, name: string?, server: string?, count: number, estimated_tokens: number? }
 export type Draft = Transcript.Draft
 -- What the agent asks, waiting on an answer: an approval, or a question.
 export type Ask = {
@@ -365,6 +366,11 @@ end
 
 function M.context_report(session: string): any
 	return ui.call("chat.context_report", session)
+end
+
+function M.context_tools(session: string): { ToolCount }
+	local ok, rows = pcall(ui.call_sync, "chat.context_tools", { session = session })
+	return if ok and type(rows) == "table" then rows else {}
 end
 
 -- The device the composer runs on (nil: this one): `M.catalog` is its

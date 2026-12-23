@@ -13,6 +13,8 @@ ui.theme.current:set("zeron-dark")
 local draft = ui.state("fixture_preview_draft", "short")
 local focus = ui.state("fixture_preview_focus", 0)
 local cargo = ui.state("fixture_preview_cargo", {} :: { any })
+local model = ui.state("fixture_preview_model", "sonnet" :: string?)
+local effort = ui.state("fixture_preview_effort", "medium" :: string?)
 local function lines(n: number): string
 	local out = {}
 	for i = 1, n do table.insert(out, `Line {i} for composer transition checks`) end
@@ -53,8 +55,8 @@ local Preview = ui.component(function(): Node
 		w = 660,
 		ds.Composer {
 			value = draft, cargo = cargo, focus = focus,
-			model = ui.state("fixture_preview_model", "sonnet" :: string?),
-			effort = ui.state("fixture_preview_effort", "medium" :: string?),
+			model = model,
+			effort = effort,
 			harnesses = { { id = "claude", label = "Claude", mark = "claude" } },
 			models = { { value = "sonnet", label = "Sonnet", harness = "claude" } },
 		},

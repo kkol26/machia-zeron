@@ -308,7 +308,8 @@ export type Props = {
 	menu_many: ((ids: { string }) -> { ContextMenu.Entry }?)?,
 	-- A project group's menu, on its header (Rename…, Remove…), by its id.
 	project_menu: ((id: string) -> { ContextMenu.Entry }?)?,
-	project_actions: ((id: string, device: string?, name: string) -> Node?)?,
+	project_actions: ((id: string, device: string?, name: string, expand: () -> ()) -> Node?)?,
+	project_tools: { shown: (id: string) -> boolean, content: (id: string) -> Node }?,
 	session_children: ((id: string) -> { ChildSession })?,
 	children_expanded: State<{ [string]: boolean }>?,
 	on_child: ((root: string, child: ChildSession) -> ())?,
@@ -2451,6 +2452,21 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			ticking = nil
 		end
 	end
+	local function start_clock()
+		-- Keep the state on the animation engine. Continue in one-second
+		-- steps while overlapping folds keep the clock running.
+		ticking = anime.animate(clock, {
+			value = clock:peek() + 1000,
+			duration = 1000,
+			ease = "linear",
+			onUpdate = settle,
+			onComplete = function()
+				if ticking then
+					start_clock()
+				end
+			end,
+		})
+	end
 	-- From where `a` is now to `to`.
 	local function anim(a: Anim?, to: number, dur: number, delay: number?, on_done: (() -> ())?): Anim
 		-- (Reduce motion: where it goes, at once.)
@@ -2461,12 +2477,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		local n: Anim = { from = if a then value(a, t) else to, to = to, at = t, dur = dur, delay = delay or 0, on_done = on_done }
 		table.insert(moving, n)
 		if not ticking then
-			ticking = anime.animate(clock, {
-				value = clock:peek() + 1e7,
-				duration = 1e7,
-				ease = "linear",
-				onUpdate = settle,
-			})
+			start_clock()
 		end
 		return n
 	end
@@ -2763,7 +2774,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		gs: { Group }?,
 	}
 	type Shape = { items: { Item }, at: { [string]: number }, counts: { [string]: number } }
-	local function build_shape(by: Organize, act: boolean?, project_only: boolean?): Shape
+	local function build_shape(by: Organize, act: boolean?, project_only: boolean?, tool_heights: State<{ [string]: number }>): Shape
 		shape:get()
 		gaps_shape:get()
 		local p: Places = if project_only then { pinned = {}, sections = {} } else places:get()
@@ -3153,6 +3164,15 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				local inside = table.clone(chain)
 				table.insert(inside, f)
 				local open_now = f.present and not only_peeks
+				local project = g.project
+				if project_only and project and not g.project_name and props.project_tools and props.project_tools.shown(project) then
+					if open_now then
+						add({ kind = "project-tools", key = `tools:{g.key}`, place = "regular", chain = inside, g = g, base = function(): number
+							return (tool_heights:get()[g.key] or SLOT) + gap_after
+						end })
+					end
+					return
+				end
 				if g.children then
 					-- Its inner groups: listed while it's open; folded, those
 					-- holding a session in a state (while folds keep them).
@@ -3713,7 +3733,9 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		end
 		local project, menu = g.project, props.project_menu
 		local actions = if project_only and project and not g.project_name and props.project_actions
-			then props.project_actions(project, g.device, name())
+			then props.project_actions(project, g.device, name(), function()
+				if not open:peek() then fold_set(group_fold(g.key), true) end
+			end)
 			else nil
 		local header = row {
 			class = "section-header",
@@ -3791,6 +3813,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 	local order = ui.use_state({} :: { string })
 	local live: { shape: Shape?, heights: { number } } = { shape = nil, heights = {} }
 	local function the_list(by: Organize, act: boolean?, project_only: boolean?): Node
+		local tool_heights = ui.use_state({} :: { [string]: number })
 		-- (A computed holds plain data: the shape, with its rows' functions,
 		-- is kept beside it, the computed counting its versions for what
 		-- follows it.)
@@ -3951,7 +3974,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			local old = laid.shape
 			local t = clock:peek()
 			local before = if old and quiet() then stood(old, laid.heights, t) else nil
-			current = reshaped(old, laid.heights, build_shape(by, act == true, project_only))
+			current = reshaped(old, laid.heights, build_shape(by, act == true, project_only, tool_heights))
 			pending = before
 			version += 1
 			return version
@@ -4342,6 +4365,17 @@ fn layer(input:LayerInput)->vec4<f32> {
 				node = group_head(it.g :: Group, function(): Group
 					return now().g :: Group
 				end, tree_at(), project_only)
+			elseif it.kind == "project-tools" then
+				local group = it.g :: Group
+				local tools = props.project_tools
+				node = ui.column {
+					w_full = true, shrink = 0,
+					on_resize = function(size: { h: number })
+						local height = math.ceil(size.h)
+						if tool_heights:peek()[group.key] ~= height then tool_heights:set_key(group.key, height) end
+					end,
+					if tools and group.project then tools.content(group.project) else nil,
+				}
 			elseif it.kind == "session" then
 				local s = it.s :: Session
 				local function at(): number

@@ -34,6 +34,7 @@
 -- (`rank`, `inline`, `runs`), for tests.
 
 local ds = require("@ds")
+local control = require("@ds/control")
 local Icon = require("@ds/icon")
 local Tile = require("@ds/tile")
 local IconButton = require("@ds/icon_button").IconButton
@@ -47,9 +48,6 @@ local M = {}
 -- title and its address side by side, a 16-point tile).
 local MOST = 8
 local ROW = 32
--- A row's wash: the joined shape's corner (the field's, a pill's half
--- height at the small size: 14) less the rows' 4 inset.
-local ROW_RADIUS = 10
 
 export type Row = {
 	-- Its identity in the list (kept across keystrokes: a row that stays
@@ -621,7 +619,7 @@ function M.use(opts: Options): { [string]: any }
 		return if is_open() and r then `browser-suggest-{opts.id}-{r.key}` else nil
 	end
 
-	local Line = ui.component(function(p: { row: Row, now: State<any> }): Node
+	local Line = ui.component(function(p: { row: Row, now: State<any>, radius: number }): Node
 		local r, now = p.row, p.now
 		local over = ui.use_state(false)
 		local function lit(): boolean
@@ -715,7 +713,7 @@ function M.use(opts: Options): { [string]: any }
 			gap = "$space.2",
 			items = "center",
 			-- (Concentric: the shape's corner less the inset round the rows.)
-			rounded = ROW_RADIUS,
+			rounded = ui.raw(p.radius, "the joined shape's corner less the inset around the rows"),
 			cursor = "pointer",
 			-- (Lit from the keys and pointed at wash alike: one row's at a
 			-- time, the pointer's lighting it.)
@@ -733,10 +731,6 @@ function M.use(opts: Options): { [string]: any }
 			tail,
 		}
 	end)
-	local function row(r: Row, _i: number, now: State<any>): Node
-		return Line { row = r, now = now }
-	end
-
 	-- The list, for the end of the tab's own column (`relative`, `root`):
 	-- the field's lower half while it's out. It hangs flush from the field
 	-- (`box`), exactly as wide, on the same solid surface and inside the
@@ -748,9 +742,12 @@ function M.use(opts: Options): { [string]: any }
 	-- from the field unless they follow the caret, zgx-asks/
 	-- popover-keep-focus.)
 	local function list(box: Ref, root: Ref, radius: number): Node
-		local PAD = 4
+		local PAD = (ui.theme.get("space.1") :: number?) or 4
 		local GAP = (ui.theme.get("zeron.list.gap") :: number?) or 2
-		local rows = ui.each(shown, row, {
+		local row_radius = control.nest(radius, PAD)
+		local rows = ui.each(shown, function(r: Row, _i: number, now: State<any>): Node
+			return Line { row = r, now = now, radius = row_radius }
+		end, {
 			key = function(r: Row): string
 				return r.key
 			end,
@@ -798,18 +795,18 @@ function M.use(opts: Options): { [string]: any }
 				border_color = "$zeron.field.edge_focus",
 				rounded_tl = 0,
 				rounded_tr = 0,
-				rounded_bl = radius,
-				rounded_br = radius,
+				rounded_bl = ui.raw(radius, "matches the attached address field"),
+				rounded_br = ui.raw(radius, "matches the attached address field"),
 				shadow = "$zeron.menu.shadow",
 				role = "listbox",
 				label = ui.t("panel.browser.suggest.label"),
 				-- The hairline: inset to the rows' wash, where the field's
 				-- words end and the rows begin.
-				ui.div { h = 1, shrink = 0, mx = PAD + 8, bg = "$border.subtle", aria_hidden = true },
+				ui.div { h = 1, shrink = 0, mx = "$space.3", bg = "$border.subtle", aria_hidden = true },
 				ui.column {
 					w_full = true,
 					shrink = 0,
-					p = PAD,
+					p = "$space.1",
 					rows,
 				},
 			}

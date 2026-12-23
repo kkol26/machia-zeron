@@ -422,9 +422,7 @@ ui.command {
 	id = "cloud_stub.two_logins",
 	title = "A second GitHub login",
 	run = function()
-		local list = table.clone(logins:peek())
-		table.insert(list, { slot = "a2", login = "home-example", status = "connected" })
-		logins:set(list)
+		logins:push({ slot = "a2", login = "home-example", status = "connected" })
 		publish_github()
 		cloud.load_repos()
 	end,

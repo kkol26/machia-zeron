@@ -5,7 +5,9 @@
 
 use std::sync::Arc;
 
-use crate::chat_client::{ChatClient, ChatDocSink, ChatEvent, ChatTransport, CheckpointFetcher};
+use crate::chat_client::{
+    ChatClient, ChatDocSink, ChatEvent, ChatStatsSnapshot, ChatTransport, CheckpointFetcher,
+};
 use crate::types::{SyncError, UrlProvider};
 
 pub fn ws_url(
@@ -23,9 +25,7 @@ pub fn ws_url(
     } else {
         base.to_owned()
     };
-    format!(
-        "{ws_base}/project-tasks/{org_id}/{project_id}/ws?device={device_id}&token={token}"
-    )
+    format!("{ws_base}/project-tasks/{org_id}/{project_id}/ws?device={device_id}&token={token}")
 }
 
 pub fn checkpoint_url(edge_url: &str, org_id: &str, project_id: &str) -> String {
@@ -82,6 +82,10 @@ impl ProjectTasksClient {
 
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<ChatEvent> {
         self.inner.events()
+    }
+
+    pub fn stats(&self) -> ChatStatsSnapshot {
+        self.inner.stats()
     }
 
     pub async fn shutdown(self) {

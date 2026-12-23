@@ -291,13 +291,15 @@ chat_store.context_report = function(id: string): any
 	local chat = fixture_chats:peek()[id]
 	return settle(if chat then chat.context_report else nil)
 end
+chat_store.context_tools = function(id: string): any
+	local chat = fixture_chats:peek()[id]
+	return if chat then chat.context_tools or {} else {}
+end
 -- A message sent, answered as the host would (taken); each kept in
 -- `fixture_sent`, for a test to read.
 local sent = ui.state("fixture_sent", {} :: { any })
 chat_store.send = function(req: any): any
-	local now = table.clone(sent:peek())
-	table.insert(now, req)
-	sent:set(now)
+	sent:push(req)
 	return {
 		after = function(_, ok: (any) -> ())
 			ui.after(0, function()

@@ -159,14 +159,15 @@ struct Chats {
 }
 
 /// A transcript's entry. A settled one, built into its row and older than
-/// the newest few, keeps only its id and a sum of what it was: its row says
-/// all it says, and the engine has it if it's wanted again.
+/// the newest few, keeps its identity, checksum, and tool counts. Its full
+/// contents remain in the engine.
 struct Entry {
     id: Rc<str>,
     created_at: i64,
     json: Option<Json>,
     /// `sum_of` its json, once that's gone.
     sum: u64,
+    settled_tools: SettledTools,
     /// Since its row was last built, only these of its parts changed (each
     /// by a part patch): the rest are as they were built. None: not known
     /// (it came whole, or grew a text).
@@ -186,6 +187,7 @@ impl Entry {
             created_at: json["createdAt"].as_f64().unwrap_or_default() as i64,
             json: Some(json),
             sum: 0,
+            settled_tools: Box::default(),
             patched: None,
             kept_sum: std::cell::Cell::new(None),
             kept_bytes: std::cell::Cell::new(None),
@@ -618,6 +620,7 @@ struct FoldedOff {
     bytes: Option<Box<[u8]>>,
     subagents: Vec<SubagentOff>,
     sum: u64,
+    tools: SettledTools,
     /// The plan in it, if there is one (`Open::older_todo`).
     todo: Option<Json>,
 }
@@ -687,7 +690,7 @@ fn fold_off(at: usize, id: String, entry: &Json, doc: &str, device: Option<&str>
     let row = (!plain).then(|| built_entry(entry, doc, device, model)).flatten();
     let subagents = row.as_ref().and_then(subagents_in).map_or(Vec::new(), |found| found.iter().filter_map(SubagentOff::of).collect());
     let bytes = (plain || row.is_some()).then(|| serde_json::to_vec(entry).ok()).flatten().map(|bytes| compressed(&bytes));
-    FoldedOff { at, id, bytes, subagents, sum: sum_of(entry), todo: latest_todo(std::iter::once(entry)).cloned() }
+    FoldedOff { at, id, bytes, subagents, sum: sum_of(entry), tools: settled_tool_counts(entry), todo: latest_todo(std::iter::once(entry)).cloned() }
 }
 
 /// How many entries the worker sends at a time.
@@ -1316,6 +1319,14 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             lanes.borrow().values().find(|l| l.open_id().as_deref() == Some(id.as_str())).cloned().unwrap_or_else(|| main.clone())
         }
     };
+    let (main, pick) = (view.clone(), which.clone());
+    host.function("chat.context_tools", move |args| {
+        let id = args.field("session").map(text).unwrap_or_default();
+        let view = if main.open_id().as_deref() == Some(id.as_str()) { main.clone() } else { pick(&args) };
+        let open = view.open.borrow();
+        open.as_ref().filter(|chat| chat.id == id)
+            .map_or(Value::Nil, |chat| context_tools(&chat.entries))
+    });
     // Settings' compact transcript, on or off (`chat.compact`, set by
     // screens/settings/prefs): a reply being written is laid out compact too
     // only while it's on, so each of its changes builds what shows. Turned
@@ -4142,11 +4153,37 @@ async fn context_report(id: String) -> Result<Value, Outcome> {
         return Err("missing");
     }
     let chats = CHATS.with(Rc::clone);
+    let chat = chats.chat(&id);
+    let config = chat.as_ref().map(|chat| chats.shown_config(&id, chat));
     let mut params = json!({ "chatId": id });
-    if let Some(target) = chats.chat(&id).and_then(|chat| chats.target(&chat)) {
+    if let Some(target) = chat.as_ref().and_then(|chat| chats.target(chat)) {
         params["targetDeviceId"] = json!(target);
     }
-    engine::get().call("GetChatContextReport", params).await.map(json_value).map_err(|err| engine::outcome(&err))
+    let mut report = engine::get().call("GetChatContextReport", params.clone()).await
+        .map_err(|err| engine::outcome(&err))?;
+    if let Some(harness) = config.as_ref().and_then(|config| config["harness"].as_str()) {
+        if report.is_object() && report["harness"].as_str().unwrap_or("claude-code") != harness {
+            report = Json::Null;
+        }
+        if report["categories"].is_null() && report["inventory"]["skills"].is_null() {
+            // Use the workspace catalog until this chat's runtime can report
+            // its own skills. The catalog does not say what the chat loaded.
+            params["harness"] = json!(harness);
+            if let Ok(list) = engine::get().call("ListSkills", params).await
+                && let Ok(skills) = serde_json::from_value::<Vec<zeron_proto::invocation::Skill>>(list)
+            {
+                let listings: Vec<_> = skills.into_iter().filter(|skill| skill.enabled).map(|skill| {
+                    let bytes = skill.name.len() + skill.description.len() + skill.path.len();
+                    json!({ "name": skill.name, "tokens": bytes.div_ceil(4) })
+                }).collect();
+                if report.is_null() {
+                    report = json!({ "harness": harness });
+                }
+                report["inventory"]["workspaceSkills"] = json!(listings);
+            }
+        }
+    }
+    Ok(json_value(report))
 }
 
 thread_local! {
@@ -5379,7 +5416,7 @@ fn latest_todo<'a>(newest_first: impl Iterator<Item = &'a Json>) -> Option<&'a J
 /// What the worker made of an entry, kept: its row folded, as `built_for` and
 /// `settle` would have left it.
 fn settle_off(open: &mut Open, folded: FoldedOff, context: &Rc<RowContext>) {
-    let FoldedOff { at, id, bytes, subagents, sum, todo } = folded;
+    let FoldedOff { at, id, bytes, subagents, sum, todo, tools } = folded;
     // (Where it stood, unless a frame has moved it. Gone: nothing to keep.)
     let Open { entries, built, older_todo, .. } = open;
     let found = entries.get(at).filter(|e| *e.id == *id).map(|_| at).or_else(|| entries.iter().position(|e| *e.id == *id));
@@ -5390,6 +5427,7 @@ fn settle_off(open: &mut Open, folded: FoldedOff, context: &Rc<RowContext>) {
         return;
     }
     entry.sum = sum;
+    entry.settled_tools = tools;
     if let Some(part) = todo
         && older_todo.as_ref().is_none_or(|(kept, _)| *kept < place)
     {
@@ -5408,6 +5446,7 @@ fn settle(entry: &mut Entry, at: usize, older_todo: &mut Option<(usize, Json)>) 
     }
     entry.sum = entry.sum();
     let Some(json) = entry.json.take() else { return };
+    entry.settled_tools = settled_tool_counts(&json);
     if older_todo.as_ref().is_none_or(|(place, _)| *place < at)
         && let Some(part) = latest_todo(std::iter::once(&json))
     {
@@ -6817,6 +6856,77 @@ fn cloud_setup_step(part: &Json) -> Option<&str> {
     call["input"][zeron_proto::CLOUD_SETUP_KEY].as_str()
 }
 
+type ToolKey<'a> = (&'a str, Option<&'a str>, Option<&'a str>);
+type SettledTools = Box<[(String, Option<String>, Option<String>, RecordedToolUsage)]>;
+
+#[derive(Clone, Copy, Default)]
+struct RecordedToolUsage {
+    count: u64,
+    tokens: u64,
+}
+
+impl RecordedToolUsage {
+    fn add(&mut self, other: Self) {
+        self.count += other.count;
+        self.tokens = self.tokens.saturating_add(other.tokens);
+    }
+}
+
+fn recorded_tools(entry: &Json) -> impl Iterator<Item = (ToolKey<'_>, RecordedToolUsage)> {
+    entry["parts"].as_array().into_iter().flatten().filter_map(|part| {
+        if part["kind"] != "tool" || cloud_setup_step(part).is_some() { return None; }
+        let call = &part["call"];
+        let kind = call["kind"].as_str()?;
+        let key = if kind == "mcp" {
+            (kind, call["server"].as_str(), call["tool"].as_str())
+        } else {
+            (if kind == "applyPatch" { "editFile" } else { kind }, None, call["name"].as_str())
+        };
+        // Count the saved call and textual result once. The inline output is
+        // a preview when we have a byte count for the full result.
+        let input = call.to_string().len() as u64;
+        let output = part["outputBytes"].as_u64()
+            .unwrap_or_else(|| part["output"].as_str().map_or(0, |text| text.len() as u64));
+        let tokens = input.saturating_add(output).div_ceil(4);
+        Some((key, RecordedToolUsage { count: 1, tokens }))
+    })
+}
+
+fn settled_tool_counts(entry: &Json) -> SettledTools {
+    let mut totals: HashMap<_, RecordedToolUsage> = HashMap::new();
+    for (tool, usage) in recorded_tools(entry) {
+        totals.entry(tool).or_default().add(usage);
+    }
+    totals.into_iter().map(|((kind, server, name), usage)| {
+        (kind.to_owned(), server.map(str::to_owned), name.map(str::to_owned), usage)
+    }).collect()
+}
+
+/// Recorded tool calls and their estimated payload sizes, including replies whose JSON was released.
+fn context_tools(entries: &[Entry]) -> Value {
+    let mut totals: HashMap<_, RecordedToolUsage> = HashMap::new();
+    for entry in entries {
+        if let Some(json) = &entry.json {
+            for (tool, usage) in recorded_tools(json) { totals.entry(tool).or_default().add(usage); }
+        } else {
+            for (kind, server, name, usage) in entry.settled_tools.iter() {
+                totals.entry((kind.as_str(), server.as_deref(), name.as_deref())).or_default().add(*usage);
+            }
+        }
+    }
+    let mut rows: Vec<_> = totals.into_iter().collect();
+    rows.sort_unstable_by(|(a, n), (b, m)| m.count.cmp(&n.count).then(a.cmp(b)));
+    Value::List(rows.into_iter().map(|((kind, server, name), usage)| {
+        Value::record([
+            ("kind", Value::from(kind)),
+            ("server", server.map_or(Value::Nil, Value::from)),
+            ("name", name.map_or(Value::Nil, Value::from)),
+            ("count", Value::Num(usage.count as f64)),
+            ("estimated_tokens", Value::Num(usage.tokens as f64)),
+        ])
+    }).collect::<Vec<_>>().into())
+}
+
 fn tool_row(part: &Json, live: bool) -> Option<Value> {
     let id = part["id"].as_str()?;
     let (kind, verb, target): (&str, String, Option<String>) = match part["kind"].as_str()? {
@@ -7947,7 +8057,8 @@ mod tests {
             "parts": [
                 { "id": "t", "kind": "text", "text": "Some words" },
                 { "id": "k", "kind": "tool", "subagentRef": "doc--sub--1", "subagentStatus": "done",
-                  "call": { "kind": "mcp", "tool": "Agent: look", "server": "s" } },
+                  "call": { "kind": "mcp", "tool": "Agent: look", "server": "s" },
+                  "output": "preview", "outputRef": "chat/k", "outputBytes": 400 },
             ],
         });
         let context = Rc::new(super::RowContext { doc: "chat".into(), device: None, model: Some("Opus".into()) });
@@ -7961,6 +8072,13 @@ mod tests {
         assert_eq!(there.row.as_ref().unwrap().to_json(), here.row.as_ref().unwrap().to_json());
         assert_eq!(there.subagents.as_ref().map(|s| s[0].to_json()), here.subagents.as_ref().map(|s| s[0].to_json()));
         assert_eq!(open.entries[0].sum, super::sum_of(&entry));
+        let live = super::context_tools(&[super::Entry::new(entry.clone())]);
+        let settled = super::context_tools(&open.entries);
+        assert_eq!(live.to_json(), settled.to_json());
+        let super::Value::List(tools) = settled else { panic!("tool list") };
+        let call_bytes = entry["parts"][1]["call"].to_string().len();
+        let tokens = (call_bytes + 400).div_ceil(4) as f64;
+        assert!(matches!(tools[0].field("estimated_tokens"), Some(super::Value::Num(n)) if *n == tokens));
     }
 
     /// A folded row's bytes take their own length, not LZ4's worst-case

@@ -423,6 +423,7 @@ struct Inner {
     delegations: OnceLock<crate::delegation::Delegations>,
     async_delegation: OnceLock<Arc<crate::orchestration::AsyncDelegation>>,
     project_tasks: OnceLock<crate::project_tasks::ProjectTasksHost>,
+    project_coordination: OnceLock<crate::project_coordination::ProjectCoordination>,
     /// Ends held back while a chat waits on what it delegated: the marker and
     /// outcome its turn would have marked, and when it ended. A turn starting
     /// supersedes one; the last result reaching nobody releases it.
@@ -642,6 +643,7 @@ impl SessionsEngine {
                 delegations: OnceLock::new(),
                 async_delegation: OnceLock::new(),
                 project_tasks: OnceLock::new(),
+                project_coordination: OnceLock::new(),
                 held_ends: Mutex::new(HashMap::new()),
                 resuming: Mutex::default(),
                 runtime_waits: Mutex::new(HashMap::new()),
@@ -667,6 +669,10 @@ impl SessionsEngine {
 
     pub fn set_project_tasks(&self, tasks: crate::project_tasks::ProjectTasksHost) {
         let _ = self.inner.project_tasks.set(tasks);
+    }
+
+    pub fn set_project_coordination(&self, coordination: crate::project_coordination::ProjectCoordination) {
+        let _ = self.inner.project_coordination.set(coordination);
     }
 
     pub fn async_delegation(&self) -> Arc<crate::orchestration::AsyncDelegation> {
@@ -3702,7 +3708,32 @@ impl Inner {
             || chat.as_ref().and_then(|c| c.title.as_deref()) == Some("Project Orchestrator");
         if !is_project_orchestrator {
             if !chat_id.starts_with("task-run-") && chat.as_ref()?.space_id.is_some() {
-                return Some(format!("For an explicit request to draft a project task plan, use propose_subtasks with draft_only=true and dependencies. Do not delegate or create tasks for informational questions.\n\n{prompt}"));
+                let project_id = chat
+                    .as_ref()
+                    .and_then(|c| c.space_id.as_deref())
+                    .and_then(|sid| workspace.as_ref()?.space(sid).ok().flatten())
+                    .map(|sp| sp.repository_id.unwrap_or(sp.id));
+                let brief = project_id
+                    .as_deref()
+                    .and_then(|pid| self.project_coordination.get().map(|c| (pid, c)))
+                    .and_then(|(pid, coord)| {
+                        coord
+                            .pre_turn_briefing(
+                                pid,
+                                "",
+                                false,
+                                None,
+                                prompt,
+                                &[],
+                                &zeron_proto::multiplayer::BriefingConfig::default(),
+                            )
+                            .ok()
+                            .flatten()
+                    })
+                    .filter(|b| !b.rendered.is_empty())
+                    .map(|b| format!("{}\n\n", b.rendered))
+                    .unwrap_or_default();
+                return Some(format!("{brief}For an explicit request to draft a project task plan, use propose_subtasks with draft_only=true and dependencies. Do not delegate or create tasks for informational questions.\n\n{prompt}"));
             }
             return None;
         }
@@ -3729,11 +3760,30 @@ impl Inner {
         } else {
             format!("Merge rules:\n{merge_rules}\n")
         };
-        let slant_guidance = if role.slant_guidance.is_empty() {
+        let mut slant_entries: std::collections::BTreeMap<&str, &str> = role
+            .slant_guidance
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        for (name, cfg) in &role.slants {
+            if !cfg.guidance.trim().is_empty() {
+                slant_entries.insert(name.as_str(), cfg.guidance.as_str());
+            } else {
+                slant_entries.entry(name.as_str()).or_insert("");
+            }
+        }
+        let slant_guidance = if slant_entries.is_empty() {
             String::new()
         } else {
-            let choices = role.slant_guidance.iter()
-                .map(|(name, instructions)| format!("- {name}: {instructions}"))
+            let choices = slant_entries
+                .iter()
+                .map(|(name, instructions)| {
+                    if instructions.is_empty() {
+                        format!("- {name}")
+                    } else {
+                        format!("- {name}: {instructions}")
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
             format!(
@@ -3741,20 +3791,35 @@ impl Inner {
                  Use the general domain when no slant applies.\n{choices}\n"
             )
         };
+        let brief = self
+            .project_coordination
+            .get()
+            .and_then(|coord| {
+                coord
+                    .pre_turn_briefing(
+                        &project_id,
+                        "",
+                        false,
+                        None,
+                        prompt,
+                        &[],
+                        &zeron_proto::multiplayer::BriefingConfig::default(),
+                    )
+                    .ok()
+                    .flatten()
+            })
+            .filter(|b| !b.rendered.is_empty())
+            .map(|b| format!("{}\n\n", b.rendered))
+            .unwrap_or_default();
         Some(format!(
-            "<project_orchestrator_context project_id=\"{project_id}\">\n\
+            "{brief}<project_orchestrator_context project_id=\"{project_id}\">\n\
              You are the **Project Orchestrator** for project `{project_id}`.\n\
-             Always decompose and farm out implementation work by calling the Zeron MCP tool \
-             `propose_subtasks` — NEVER spawn raw `create_chat` / `create_chats` subagents and \
-             NEVER edit files directly to perform the requested feature/fix yourself.\n\
-             Calling `propose_subtasks` creates `Proposed` entries in the project task pool and \
-             renders an inline `Proposed subtasks` card directly in this chat so the user can \
-             review the slant-specific SDLC stages, customize their models, and click \"Approve and queue\" \
-             to dispatch them onto the Kanban Taskboard. Leave model assignments unset unless the user \
-             specifically requests a model, so the project settings supply them.\n\
-             Use `list_project_tasks` and `get_project_task` to monitor existing tasks and conflicts, \
-             and `get_task_instructions` / `update_task_instructions` when the user asks to view or \
-             change orchestration rules.\n\
+             Choose the right level of ceremony for the request:\n\
+             - **Small, tightly-coupled tasks:** handle them directly in chat (no `propose_subtasks`, no subagent fan-out) and produce any requested outputs inline.\n\
+             - **Larger, multi-slice, or reviewable work:** decompose by calling the Zeron MCP tool `propose_subtasks` (never spawn raw `create_chat` / `create_chats` subagents). Assign the appropriate slant from settings so its configured tracks (workflows) and candidates (models) govern execution and required outputs. Leave model assignments unset unless the user specifically requests a model.\n\
+             - **Retries and failures:** call `list_project_tasks` and `get_project_task` to inspect existing tasks, and use `retry_project_task` to re-queue a failed or blocked task instead of calling `propose_subtasks` and creating duplicates.\n\
+             Calling `propose_subtasks` creates an inline draft `Proposed subtasks` card directly in this chat (not on the Kanban board until approved) so the user can edit workflows, tracks, and candidates before clicking \"Approve & queue\".\n\
+             Use `get_task_instructions` / `update_task_instructions` when the user asks to view or change orchestration rules.\n\
              Orchestrator instructions: {orch_inst}\n\
              {slant_guidance}{merge_guidance}\
              </project_orchestrator_context>\n\n\
@@ -9123,6 +9188,7 @@ mod tests {
             .project_orchestrator_prompt("project-orchestrator-proj-abc", "Build auth")
             .expect("orchestrator chat should receive task-pool context");
         assert!(wrapped.contains("propose_subtasks"), "{wrapped}");
+        assert!(wrapped.contains("retry_project_task"), "{wrapped}");
         assert!(wrapped.contains("proj-abc"), "{wrapped}");
         assert!(wrapped.ends_with("Build auth"), "{wrapped}");
 

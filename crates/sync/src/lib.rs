@@ -11,6 +11,7 @@
 //!   flush immediately) and the processed-command ledger with mark-BEFORE-execute semantics.
 
 pub mod attachment_store;
+pub mod board;
 pub mod budget;
 pub mod chat_client;
 pub mod chat_relay;

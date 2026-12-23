@@ -16,17 +16,28 @@ local HoverCard = require("@self/hover_card")
 local progress = require("@self/progress")
 local PanelHome = require("@self/panel_home")
 local Icon = require("@self/icon")
+local Menu = require("@self/menu")
 
 export type Call = { input: number, output: number, cachedInput: number?, reasoningOutput: number? }
 export type Usage = { tokens: number?, window: number?, last_call: Call? }
 type Category = { id: string?, name: string, tokens: number, kind: string?, isDeferred: boolean? }
-type Detail = { name: string?, serverName: string?, path: string?, agentType: string?, tokens: number, isLoaded: boolean? }
+type Detail = { name: string?, serverName: string?, path: string?, agentType: string?, tokens: number, isLoaded: boolean?, display: string? }
+export type EstimateGroup = { key: string, entries: { Detail } }
+type Inventory = { mcpTools: { Detail }?, skills: { Detail }?, workspaceSkills: { Detail }? }
+type MessageBreakdown = {
+	toolCallTokens: number?, toolResultTokens: number?, attachmentTokens: number?,
+	userMessageTokens: number?, assistantMessageTokens: number?, redirectedContextTokens: number?, unattributedTokens: number?,
+	toolCallsByType: { { name: string, callTokens: number, resultTokens: number } }?,
+}
 export type Report = {
-	categories: { Category }, totalTokens: number, maxTokens: number,
-	saved: boolean?,
+	harness: string?, categories: { Category }?, totalTokens: number?, maxTokens: number?,
+	saved: boolean?, detail: string?,
+	inventory: Inventory?,
 	isAutoCompactEnabled: boolean?, autoCompactThreshold: number?,
 	mcpTools: { Detail }?, mcpInstructions: { Detail }?, memoryFiles: { Detail }?, agents: { Detail }?,
+	systemTools: { Detail }?, deferredBuiltinTools: { Detail }?, systemPromptSections: { Detail }?,
 	skills: { skillFrontmatter: { Detail }? }?,
+	messageBreakdown: MessageBreakdown?,
 }
 
 local M = {}
@@ -203,14 +214,40 @@ local function word(key: string): string
 	return locale.s(`ds.composer.context.{key}`)
 end
 
+local category_labels = {
+	messages = "messages", mcp_tools = "mcp_loaded", system_tools = "system_tools", system_prompt = "system_prompt",
+	skills = "skill_tokens", mcp_instructions = "mcp_server_instructions", memory_files = "memory_files",
+	custom_agents = "agent_definitions", autocompact_buffer = "autocompact_buffer", compact_buffer = "compact_buffer",
+	free_space = "free_space", mcp_tools_deferred = "mcp_deferred", system_tools_deferred = "system_tools_deferred",
+}
+
+local category_order = {
+	messages = 1, mcp_tools = 2, system_tools = 3, system_prompt = 4, skills = 5, mcp_instructions = 6,
+	custom_agents = 7, memory_files = 8, autocompact_buffer = 10, compact_buffer = 11, free_space = 12,
+	mcp_tools_deferred = 13, system_tools_deferred = 14,
+}
+
+local function category_key(row: Category): string
+	if row.id then return row.id end
+	-- Earlier Claude builds sent display names without stable category IDs.
+	local key = string.lower(row.name):gsub("[()]", ""):gsub("[%s%-]+", "_")
+	if key == "mcp_server_instructions" then return "mcp_instructions" end
+	if key == "auto_compaction_buffer" or key == "auto_compact_buffer" then return "autocompact_buffer" end
+	return key
+end
+
 local function category_kind(row: Category): string
-	if row.kind then return row.kind end
-	-- Older CLI versions omit kind and id. They still report deferred rows by name/flag.
-	local name = string.lower(row.name)
-	if row.isDeferred or string.find(name, "deferred", 1, true) then return "deferred" end
-	if name == "free space" then return "free" end
-	if string.find(name, "buffer", 1, true) then return "buffer" end
+	if row.kind == "used" or row.kind == "deferred" or row.kind == "free" or row.kind == "buffer" then return row.kind end
+	local key = category_key(row)
+	if row.isDeferred or string.find(key, "deferred", 1, true) then return "deferred" end
+	if key == "free_space" then return "free" end
+	if string.find(key, "buffer", 1, true) then return "buffer" end
 	return "used"
+end
+
+local function category_band(row: Category): number
+	local kind = category_kind(row)
+	return if kind == "used" then 1 elseif kind == "deferred" then 3 else 2
 end
 
 local function category_color(row: Category): string
@@ -218,22 +255,26 @@ local function category_color(row: Category): string
 	if kind == "free" then return "$border.strong" end
 	if kind == "deferred" then return "$text.tertiary" end
 	if kind == "buffer" then return "$warning" end
-	local key = row.id or string.gsub(string.lower(row.name), " ", "_")
-	return context_colors[key] or "$text.secondary"
+	return context_colors[category_key(row)] or "$text.secondary"
 end
 
-local function detail_group(label: string, entries: { Detail }): Node
+local function detail_group(key: string, entries: { Detail }, estimated: boolean?): Node
 	local open = ui.use_state(false)
+	local total = 0
+	if estimated then
+		for _, entry in entries do total += entry.tokens end
+	end
 	return ui.column {
-		w_full = true,
+		id = `context-detail-{key}`, w_full = true,
 		PanelHome.Row {
-			label = label, icon = "document",
-			on_click = function() open:toggle() end,
-			expanded = function() return open:get() end,
+			label = word(key), icon = "document",
+			on_click = if #entries > 0 then function() open:toggle() end else nil,
+			expanded = if #entries > 0 then function() return open:get() end else nil,
 			trail = ui.row {
 				gap = "$space.2", items = "center",
-				ui.text { tostring(#entries), color = "$text.tertiary", tabular = true, text_size = "$font.size.xs" },
-				Icon { name = function() return if open:get() then "alt-arrow-up" else "alt-arrow-down" end, size = 12 },
+				ui.text { if estimated then locale.s("ds.composer.context.token_count", { n = M.grouped(total) }) else tostring(#entries),
+					color = "$text.tertiary", tabular = true, text_size = "$font.size.xs" },
+				if #entries > 0 then Icon { name = function() return if open:get() then "alt-arrow-up" else "alt-arrow-down" end, size = 12 } else nil,
 			},
 		},
 		ui.presence(function() return if open:get() then "open" else "" end, function(key: string)
@@ -244,7 +285,7 @@ local function detail_group(label: string, entries: { Detail }): Node
 				if item.serverName and item.name then name = `{item.serverName} · {item.name}` end
 				table.insert(rows, PanelHome.Row {
 					label = name, tooltip = name,
-					trail = ui.text { M.grouped(item.tokens), tabular = true, color = "$text.secondary", text_size = "$font.size.xs" },
+					trail = ui.text { item.display or M.grouped(item.tokens), tabular = true, color = "$text.secondary", text_size = "$font.size.xs" },
 				})
 			end
 			return ui.column { w_full = true, table.unpack(rows) }
@@ -252,16 +293,75 @@ local function detail_group(label: string, entries: { Detail }): Node
 	}
 end
 
+local function message_details(report: MessageBreakdown): (Node?, Node?)
+	local rows: { Detail } = {}
+	for _, item in {
+		{ key = "tool_call_tokens", tokens = report.toolCallTokens },
+		{ key = "tool_result_tokens", tokens = report.toolResultTokens },
+		{ key = "user_message_tokens", tokens = report.userMessageTokens },
+		{ key = "assistant_message_tokens", tokens = report.assistantMessageTokens },
+		{ key = "attachment_tokens", tokens = report.attachmentTokens },
+		{ key = "redirected_context_tokens", tokens = report.redirectedContextTokens },
+		{ key = "unattributed_message_tokens", tokens = report.unattributedTokens },
+	} do
+		if item.tokens ~= nil then table.insert(rows, { name = word(item.key), tokens = item.tokens }) end
+	end
+	local tools: { Detail } = {}
+	for _, item in report.toolCallsByType or {} do
+		if type(item.callTokens) ~= "number" or type(item.resultTokens) ~= "number" then continue end
+		table.insert(tools, {
+			name = item.name, tokens = item.callTokens + item.resultTokens,
+			display = locale.s("ds.composer.context.tool_token_pair", {
+				calls = M.grouped(item.callTokens), results = M.grouped(item.resultTokens),
+			}),
+		})
+	end
+	return if #rows > 0 then detail_group("message_tokens", rows) else nil,
+		if #tools > 0 then detail_group("tool_tokens_by_name", tools) else nil
+end
+
+local function estimates(inventory: Inventory?, recorded: { EstimateGroup }, saved: boolean?): Node
+	local groups = table.clone(recorded)
+	if inventory and inventory.mcpTools then table.insert(groups, { key = "available_mcp_tools", entries = inventory.mcpTools }) end
+	if inventory and inventory.skills then table.insert(groups, { key = "available_skills", entries = inventory.skills }) end
+	if inventory and inventory.workspaceSkills then table.insert(groups, { key = "workspace_skills", entries = inventory.workspaceSkills }) end
+	if #groups == 0 then return ui.div {} end
+	local rows = {}
+	for _, group in groups do table.insert(rows, detail_group(group.key, group.entries, true)) end
+	return ui.column {
+		id = "context-token-estimates", w_full = true, gap = "$space.1",
+		Menu.Rule {},
+		PanelHome.Heading { label = word("token_estimates") },
+		if #recorded > 0 then ui.text { word("recorded_token_estimates"), wrap = true, text_size = "$font.size.xs", color = "$text.tertiary" } else nil,
+		if inventory and (inventory.mcpTools or inventory.skills) then ui.text { word(if saved then "saved_catalog_estimates" else "catalog_estimates"),
+			wrap = true, text_size = "$font.size.xs", color = "$text.tertiary" } else nil,
+		ui.column { w_full = true, table.unpack(rows) },
+	}
+end
+
 -- The expanded summary, with provider-reported categories when available.
 -- The fallback only charts the reported occupancy and the unfilled window.
-function M.Breakdown(props: { usage: () -> Usage?, report: () -> Report?, loading: () -> boolean }): Node
+function M.Breakdown(props: { usage: () -> Usage?, report: () -> Report?, loading: () -> boolean, recorded: () -> { EstimateGroup } }): Node
 	local function usage(): Usage?
 		local report = props.report()
-		return if report then { tokens = report.totalTokens, window = report.maxTokens } else props.usage()
+		if report and report.totalTokens ~= nil and report.maxTokens ~= nil then
+			return { tokens = report.totalTokens, window = report.maxTokens }
+		end
+		return props.usage()
 	end
 	local category_rows = ui.computed(function(): { Category }
 		local report = props.report()
-		if report and #report.categories > 0 then return report.categories end
+		if report and report.categories and #report.categories > 0 then
+			local rows = table.clone(report.categories)
+			table.sort(rows, function(a, b)
+				local band_a, band_b = category_band(a), category_band(b)
+				if band_a ~= band_b then return band_a < band_b end
+				local rank_a = category_order[category_key(a)] or math.huge
+				local rank_b = category_order[category_key(b)] or math.huge
+				return if rank_a == rank_b then a.tokens > b.tokens else rank_a < rank_b
+			end)
+			return rows
+		end
 		local u = usage()
 		if not u or not u.tokens then return {} end
 		local rows: { Category } = {}
@@ -284,7 +384,10 @@ function M.Breakdown(props: { usage: () -> Usage?, report: () -> Report?, loadin
 	end)
 	local function note(): string?
 		local report, u = props.report(), usage()
-		if report and #report.categories > 0 then return word(if report.saved then "saved_breakdown" else "estimated") end
+		if report and report.categories and #report.categories > 0 then
+			if report.detail == "full" then return if report.saved then word("saved_full_breakdown") else nil end
+			return word(if report.saved then "saved_breakdown" else "estimated")
+		end
 		if props.loading() then return word("loading_breakdown") end
 		if u and u.last_call then return word("latest_model_call") end
 		if u and u.tokens then return word("totals_only") end
@@ -330,17 +433,28 @@ function M.Breakdown(props: { usage: () -> Usage?, report: () -> Report?, loadin
 				end
 			end,
 		}),
-		ui.each(category_rows, function(_item: Category, _index: number, row: State<Category>): Node
-			return ui.row {
-				w_full = true, items = "center", gap = "$space.2",
-				ui.div { w = 8, h = 8, shrink = 0, rounded = "$radius.sm", bg = function() return category_color(row:get()) end },
-				ui.text { function() return row:get().name end, grow = 1, min_w = 0, wrap = true, text_size = "$font.size.sm" },
-				ui.text { function() return M.grouped(row:get().tokens) end, tabular = true, shrink = 0, color = "$text.secondary", text_size = "$font.size.xs" },
+		ui.each(category_rows, function(item: Category, index: number, row: State<Category>): Node
+			return ui.column {
+				w_full = true, gap = "$space.2",
+				ui.show(function()
+					local previous = category_rows:get()[index - 1]
+					return previous ~= nil and category_band(previous) ~= category_band(row:get())
+				end, function() return Menu.Rule {} end),
 				ui.row {
-					w = 48, shrink = 0, justify = "end",
-					ui.text {
-						function() return if category_kind(row:get()) ~= "deferred" and window() > 0 then percent(row:get().tokens, window()) else "—" end,
-						tabular = true, text_size = "$font.size.xs", color = "$text.tertiary",
+					id = `context-category-{category_key(item)}`,
+					w_full = true, items = "center", gap = "$space.2",
+					ui.div { w = 8, h = 8, shrink = 0, rounded = "$radius.sm", bg = function() return category_color(row:get()) end },
+					ui.text { function()
+						local label = category_labels[category_key(row:get())]
+						return if label then word(label) else row:get().name
+					end, grow = 1, min_w = 0, wrap = true, text_size = "$font.size.sm" },
+					ui.text { function() return M.grouped(row:get().tokens) end, tabular = true, shrink = 0, color = "$text.secondary", text_size = "$font.size.xs" },
+					ui.row {
+						w = 48, shrink = 0, justify = "end",
+						ui.text {
+							function() return if category_kind(row:get()) ~= "deferred" and window() > 0 then percent(row:get().tokens, window()) else "—" end,
+							tabular = true, text_size = "$font.size.xs", color = "$text.tertiary",
+						},
 					},
 				},
 			}
@@ -371,21 +485,36 @@ function M.Breakdown(props: { usage: () -> Usage?, report: () -> Report?, loadin
 		ui.presence(function() return if props.report() then ui.json.encode(props.report()) else "" end, function(): Node
 			local report = props.report()
 			if not report then return ui.div {} end
-			local loaded, deferred = {}, {}
+			local loaded, deferred, unclassified = {}, {}, {}
 			for _, tool in report.mcpTools or {} do
-				table.insert(if tool.isLoaded == false then deferred else loaded, tool)
+				table.insert(if tool.isLoaded == false then deferred elseif tool.isLoaded == true then loaded else unclassified, tool)
 			end
 			local skills = if report.skills then report.skills.skillFrontmatter else nil
 			local groups: { { label: string, entries: { Detail }? } } = {
-				{ label = "mcp_loaded", entries = loaded }, { label = "mcp_deferred", entries = deferred },
+				{ label = "mcp_loaded", entries = loaded }, { label = "system_tools", entries = report.systemTools },
+				{ label = "system_prompt", entries = report.systemPromptSections },
+				{ label = "mcp_deferred", entries = deferred }, { label = "system_tools_deferred", entries = report.deferredBuiltinTools },
+				{ label = "mcp_unclassified", entries = unclassified },
 				{ label = "mcp_instructions", entries = report.mcpInstructions }, { label = "skills", entries = skills },
 				{ label = "memory_files", entries = report.memoryFiles }, { label = "agent_definitions", entries = report.agents },
 			}
 			local details = {}
 			for _, group in groups do
-				if group.entries and #group.entries > 0 then table.insert(details, detail_group(word(group.label), group.entries)) end
+				if group.entries and #group.entries > 0 then table.insert(details, detail_group(group.label, group.entries)) end
+			end
+			if report.messageBreakdown then
+				local messages, tools = message_details(report.messageBreakdown)
+				if messages then table.insert(details, messages) end
+				if tools then table.insert(details, tools) end
 			end
 			return ui.column { w_full = true, table.unpack(details) }
+		end, { w_full = true }),
+		ui.presence(function()
+			local report = props.report()
+			return ui.json.encode({ recorded = props.recorded(), inventory = if report then report.inventory else nil, saved = report ~= nil and report.saved == true })
+		end, function(): Node
+			local report = props.report()
+			return estimates(if report then report.inventory else nil, props.recorded(), if report then report.saved else nil)
 		end, { w_full = true }),
 	}
 end
